@@ -44,10 +44,11 @@ async function info(path, on) {
 
 async function readLinks(gitDir, from, on) {
   const text = await readTextFile(`${gitDir}/${LINKS_FILE}`, { on }).catch(() => null);
-  if (text === null) return { discover: true, links: [] };
+  if (text === null) return { discover: true, links: [], exclude: [] };
   let config;
   try { config = JSON.parse(text); } catch (e) { throw new Error(`${LINKS_FILE}: ${e.message}`); }
-  return { discover: config.discover !== false, links: (config.links ?? []).map((l) => resolve(String(l), from)) };
+  const paths = (list) => (list ?? []).map((l) => resolve(String(l), from));
+  return { discover: config.discover !== false, links: paths(config.links), exclude: paths(config.exclude) };
 }
 
 // A linked worktree's .git is a file naming its git dir; a main checkout's is the git dir.
@@ -193,7 +194,7 @@ export default class BranchChanges extends View {
     // On the default branch every repo would match.
     const match = config.discover && name && name !== main && name !== "master" && name !== "main";
     for (const t of ctx.siblings) {
-      if ((match && t.branch === name) || t.linksHere) shown.set(t.path, t.repo);
+      if (((match && t.branch === name) || t.linksHere) && !config.exclude.includes(t.path)) shown.set(t.path, t.repo);
     }
     ctx.branch = name; ctx.matching = Boolean(match);
     return { self, shown, missing };
@@ -292,7 +293,7 @@ export default class BranchChanges extends View {
       catch (e) { this.note = `${e.message}: fix or delete ${file}`; return cx.notify(); }
       if (ctx !== this.ctx) return;
       const filter = InputState.new({ placeholder: "Filter, or paste a worktree path and press Enter" });
-      const editor = { file, original, discover: config.discover, links: new Set(config.links), filter, query: "" };
+      const editor = { file, original, discover: config.discover, links: new Set(config.links), exclude: new Set(config.exclude), filter, query: "" };
       filter.on("change", (_e, cx) => { editor.query = filter.value().trim(); cx.notify(); });
       filter.on("submit", (_e, cx) => {
         const q = editor.query;
@@ -307,7 +308,7 @@ export default class BranchChanges extends View {
   saveLinks(cx) {
     const editor = this.editor;
     if (!editor) return;
-    const text = JSON.stringify({ discover: editor.discover, links: [...editor.links].map(tilde) }, null, 2) + "\n";
+    const text = JSON.stringify({ discover: editor.discover, links: [...editor.links].map(tilde), exclude: [...editor.exclude].map(tilde) }, null, 2) + "\n";
     cx.spawn(async (cx) => {
       try {
         await writeTextFile(editor.file, text, editor.original);
@@ -329,13 +330,24 @@ export default class BranchChanges extends View {
     const ctx = this.ctx, editor = this.editor, self = ctx.self;
     const rows = new Map();
     for (const t of ctx.siblings ?? []) rows.set(t.path, { ...t });
-    for (const path of editor.links) if (!rows.has(path)) rows.set(path, { path, repo: basename(path), branch: null });
+    for (const path of [...editor.links, ...editor.exclude]) if (!rows.has(path)) rows.set(path, { path, repo: basename(path), branch: null });
     const q = editor.query.toLowerCase();
     return [...rows.values()]
       .filter((r) => r.path !== self.root)
-      .map((r) => ({ ...r, linked: editor.links.has(r.path), auto: editor.discover && ctx.matching && r.branch === ctx.branch }))
+      .map((r) => {
+        // Same branch and back-links show unless excluded; anything else shows when linked.
+        const auto = editor.discover && ctx.matching && r.branch === ctx.branch, implicit = auto || Boolean(r.linksHere);
+        return { ...r, auto, implicit, shown: editor.links.has(r.path) || (implicit && !editor.exclude.has(r.path)) };
+      })
       .filter((r) => !q || /^[~/.]/.test(q) || `${r.repo} ${r.branch ?? ""} ${r.path}`.toLowerCase().includes(q))
-      .sort((a, b) => (b.linked - a.linked) || (b.auto - a.auto) || (b.linksHere - a.linksHere) || a.path.localeCompare(b.path));
+      .sort((a, b) => (b.shown - a.shown) || (b.auto - a.auto) || (b.linksHere - a.linksHere) || a.path.localeCompare(b.path));
+  }
+
+  toggle(r) {
+    const { links, exclude } = this.editor;
+    links.delete(r.path); exclude.delete(r.path);
+    if (r.shown && r.implicit) exclude.add(r.path);
+    if (!r.shown && !r.implicit) links.add(r.path);
   }
 
   check(on, t) {
@@ -360,8 +372,8 @@ export default class BranchChanges extends View {
       .child(div().flex_1().min_h(0).relative()
         .child(v_flex().id("links-list").absolute().inset_0().overflow_y_scroll().px(6).children(rows.map((r) =>
           h_flex().id(`link-${r.path}`).h(40).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => { editor.links.has(r.path) ? editor.links.delete(r.path) : editor.links.add(r.path); cx.notify(); })
-            .child(this.check(r.linked, t))
+            .on_click((_e, cx) => { this.toggle(r); cx.notify(); })
+            .child(this.check(r.shown, t))
             .child(v_flex().flex_1().min_w(0)
               .child(h_flex().gap(6).items_center().child(div().text_size(12).font_semibold().child(r.repo)).child(div().text_size(11).text_color(t.dim).truncate().child(r.branch ?? "")))
               .child(div().text_size(10).text_color(t.dim).truncate().child(tilde(r.path))))
@@ -369,7 +381,7 @@ export default class BranchChanges extends View {
             .when(Boolean(r.linksHere), (e) => e.child(tag("links here", t.ansi4)))
         )).when(!rows.length, (e) => e.child(div().p(8).text_size(12).text_color(t.dim).child("No worktrees match. Paste a path and press Enter to link one from elsewhere."))))
         .child(Scrollbar.vertical("links-list").absolute().inset_0()))
-      .child(div().flex_none().px(12).pt(6).text_size(10).text_color(t.dim).child("Checked: always shown. \"same branch\" and \"links here\" show without a check."))
+      .child(div().flex_none().px(12).pt(6).text_size(10).text_color(t.dim).child("Checked worktrees show in the panel. Unchecking a \"same branch\" or \"links here\" row hides it for this worktree."))
       .child(h_flex().flex_none().p(8).gap(8).items_center().border_t(1).border_color(t.border)
         .child(div().flex_1().min_w(0).text_size(10).text_color(t.dim).truncate().child(tilde(editor.file)))
         .child(this.button("links-cancel", "Cancel", t, (cx) => { this.closeEditor(); this.note = null; cx.notify(); }))
