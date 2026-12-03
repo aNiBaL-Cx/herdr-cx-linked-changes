@@ -309,9 +309,40 @@ export default class BranchChanges extends View {
       });
       editor.base = InputState.new({ placeholder: "origin/HEAD (default branch)" });
       editor.base.set_value(config.base ?? "");
+      editor.rowBases = new Map();
       this.editor = editor;
+      for (const r of this.candidates()) if (r.shown) this.loadRowBase(r.path, cx);
       cx.notify();
     });
+  }
+
+  // The base field of a shown worktree, read from and saved to that worktree's own file.
+  loadRowBase(path, cx) {
+    const editor = this.editor;
+    if (!editor || editor.rowBases.has(path)) return;
+    const row = { state: InputState.new({ placeholder: "origin/HEAD" }), file: null, text: null, base: "" };
+    editor.rowBases.set(path, row);
+    cx.spawn(async (cx) => {
+      row.file = `${await gitDirOf(path, null)}/${LINKS_FILE}`;
+      row.text = await readTextFile(row.file).catch(() => null);
+      try { row.base = row.text ? String(JSON.parse(row.text).base ?? "") : ""; } catch { row.base = ""; }
+      row.state.set_value(row.base);
+      cx.notify();
+    });
+  }
+
+  async saveRowBases(shown) {
+    for (const [path, row] of this.editor.rowBases) {
+      const base = row.state.value().trim();
+      if (!row.file || !shown.has(path) || base === row.base) continue;
+      if (base && (await exec("git", ["rev-parse", "--verify", "--quiet", `${base}^{commit}`], { cwd: path })).code !== 0) {
+        throw new Error(`Base "${base}" is not a branch, tag or commit in ${tilde(path)}`);
+      }
+      let config = {};
+      try { config = row.text ? JSON.parse(row.text) : {}; } catch { /* rewritten below */ }
+      if (base) config.base = base; else delete config.base;
+      await writeTextFile(row.file, JSON.stringify(config, null, 2) + "\n", row.text);
+    }
   }
 
   saveLinks(cx) {
@@ -326,17 +357,19 @@ export default class BranchChanges extends View {
           this.note = `Base "${base}" is not a branch, tag or commit in this repo`;
           return;
         }
+        await this.saveRowBases(new Set(this.candidates().filter((r) => r.shown).map((r) => r.path)));
         await writeTextFile(editor.file, text, editor.original);
         this.closeEditor(); this.note = null;
         if (this.ctx) this.ctx.siblingsAt = 0;
         this.refresh(cx);
-      } catch (e) { this.note = `Save failed: ${e}`; }
+      } catch (e) { this.note = `Save failed: ${e.message ?? e}`; }
       cx.notify();
     });
   }
 
   closeEditor() {
     this.editor?.filter.release(); this.editor?.base.release();
+    for (const row of this.editor?.rowBases.values() ?? []) row.state.release();
     this.editor = null;
   }
 
@@ -358,7 +391,8 @@ export default class BranchChanges extends View {
       .sort((a, b) => (b.shown - a.shown) || (b.auto - a.auto) || (b.linksHere - a.linksHere) || a.path.localeCompare(b.path));
   }
 
-  toggle(r) {
+  toggle(r, cx) {
+    if (!r.shown) this.loadRowBase(r.path, cx);
     const { links, exclude } = this.editor;
     links.delete(r.path); exclude.delete(r.path);
     if (r.shown && r.implicit) exclude.add(r.path);
@@ -386,19 +420,24 @@ export default class BranchChanges extends View {
         .child(div().w(40).flex_none().text_size(12).child("Base"))
         .child(div().flex_1().h(30).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
           .child(Input.new(editor.base).h_full().text_size(12).text_color(t.foreground))))
-      .child(div().flex_none().px(12).pt(2).text_size(10).text_color(t.dim).child("Any branch, tag or commit, for a branch stacked on another. Each linked worktree uses its own base."))
+      .child(div().flex_none().px(12).pt(2).text_size(10).text_color(t.dim).child("This worktree's base: any branch, tag or commit, for a branch stacked on another. Each checked worktree below has its own."))
       .child(div().flex_none().mx(12).my(8).h(30).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
         .child(Input.new(editor.filter).h_full().text_size(12).text_color(t.foreground)))
       .child(div().flex_1().min_h(0).relative()
         .child(v_flex().id("links-list").absolute().inset_0().overflow_y_scroll().px(6).children(rows.map((r) =>
-          h_flex().id(`link-${r.path}`).h(40).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => { this.toggle(r); cx.notify(); })
-            .child(this.check(r.shown, t))
-            .child(v_flex().flex_1().min_w(0)
-              .child(h_flex().gap(6).items_center().child(div().text_size(12).font_semibold().child(r.repo)).child(div().text_size(11).text_color(t.dim).truncate().child(r.branch ?? "")))
-              .child(div().text_size(10).text_color(t.dim).truncate().child(tilde(r.path))))
-            .when(r.auto, (e) => e.child(tag("same branch", t.ansi2)))
-            .when(Boolean(r.linksHere), (e) => e.child(tag("links here", t.ansi4)))
+          v_flex().flex_none().rounded(7).hover((s) => s.bg(t.hover))
+            .child(h_flex().id(`link-${r.path}`).h(40).px(8).gap(8).items_center().cursor_pointer()
+              .on_click((_e, cx) => { this.toggle(r, cx); cx.notify(); })
+              .child(this.check(r.shown, t))
+              .child(v_flex().flex_1().min_w(0)
+                .child(h_flex().gap(6).items_center().child(div().text_size(12).font_semibold().child(r.repo)).child(div().text_size(11).text_color(t.dim).truncate().child(r.branch ?? "")))
+                .child(div().text_size(10).text_color(t.dim).truncate().child(tilde(r.path))))
+              .when(r.auto, (e) => e.child(tag("same branch", t.ansi2)))
+              .when(Boolean(r.linksHere), (e) => e.child(tag("links here", t.ansi4))))
+            .when(r.shown && editor.rowBases.has(r.path), (e) => e.child(h_flex().pl(30).pr(8).pb(6).gap(8).items_center()
+              .child(div().w(32).flex_none().text_size(11).text_color(t.dim).child("base"))
+              .child(div().flex_1().h(26).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
+                .child(Input.new(editor.rowBases.get(r.path).state).h_full().text_size(11).text_color(t.foreground)))))
         )).when(!rows.length, (e) => e.child(div().p(8).text_size(12).text_color(t.dim).child("No worktrees match. Paste a path and press Enter to link one from elsewhere."))))
         .child(Scrollbar.vertical("links-list").absolute().inset_0()))
       .child(div().flex_none().px(12).pt(6).text_size(10).text_color(t.dim).child("Checked worktrees show in the panel. Unchecking a \"same branch\" or \"links here\" row hides it for this worktree."))
