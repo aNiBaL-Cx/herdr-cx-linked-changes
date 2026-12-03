@@ -44,11 +44,11 @@ async function info(path, on) {
 
 async function readLinks(gitDir, from, on) {
   const text = await readTextFile(`${gitDir}/${LINKS_FILE}`, { on }).catch(() => null);
-  if (text === null) return { discover: true, links: [], exclude: [] };
+  if (text === null) return { discover: true, links: [], exclude: [], base: null };
   let config;
   try { config = JSON.parse(text); } catch (e) { throw new Error(`${LINKS_FILE}: ${e.message}`); }
   const paths = (list) => (list ?? []).map((l) => resolve(String(l), from));
-  return { discover: config.discover !== false, links: paths(config.links), exclude: paths(config.exclude) };
+  return { discover: config.discover !== false, links: paths(config.links), exclude: paths(config.exclude), base: config.base ? String(config.base) : null };
 }
 
 // A linked worktree's .git is a file naming its git dir; a main checkout's is the git dir.
@@ -81,8 +81,14 @@ async function siblings(self, on) {
   return lists.flat();
 }
 
-// The merge base with origin's default branch; HEAD when there is no remote base.
-async function branchBase(git) {
+// The merge base with the worktree's own base when it names one (a stacked branch), else with
+// origin's default branch; HEAD when there is no remote base.
+async function branchBase(git, custom, label) {
+  if (custom) {
+    const mb = await git(["merge-base", custom, "HEAD"]);
+    if (mb.code !== 0) throw new Error(`${label}: base "${custom}" not found`);
+    return mb.stdout.trim();
+  }
   const head = await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
   for (const ref of [head.code === 0 ? head.stdout.trim() : null, "origin/master", "origin/main"]) {
     if (!ref) continue;
@@ -99,7 +105,8 @@ async function defaultBranch(git) {
 
 async function scan(root, on, label) {
   const git = (args) => exec("git", [...READ, ...args], { cwd: root, on });
-  const base = await branchBase(git);
+  const config = await readLinks(await gitDirOf(root, on), root, on).catch(() => ({ base: null }));
+  const base = await branchBase(git, config.base, label);
   const [names, nums, untracked] = await Promise.all([
     git(["diff", base, "--name-status", "-z", "--no-renames"]),
     git(["diff", base, "--numstat", "-z", "--no-renames"]),
@@ -196,7 +203,7 @@ export default class BranchChanges extends View {
     for (const t of ctx.siblings) {
       if (((match && t.branch === name) || t.linksHere) && !config.exclude.includes(t.path)) shown.set(t.path, t.repo);
     }
-    ctx.branch = name; ctx.matching = Boolean(match);
+    ctx.branch = name; ctx.matching = Boolean(match); this.baseName = config.base;
     return { self, shown, missing };
   }
 
@@ -205,7 +212,7 @@ export default class BranchChanges extends View {
     if (next !== this.ctx?.key) {
       for (const w of this.ctx?.watches.values() ?? []) w?.cancel();
       this.ctx = { key: next, on, watches: new Map(), doneAt: 0, gap: 2000, pollAt: 0 };
-      this.files = []; this.roots = []; this.open = null; this.closed = false; this.error = null; this.note = null; this.limited = false;
+      this.files = []; this.roots = []; this.open = null; this.closed = false; this.error = null; this.note = null; this.limited = false; this.baseName = null;
       this.closeEditor();
       this.setLines([]);
     }
@@ -300,6 +307,8 @@ export default class BranchChanges extends View {
         if (!/^[~/.]/.test(q)) return;
         editor.links.add(resolve(q, self.root)); filter.set_value(""); editor.query = ""; cx.notify();
       });
+      editor.base = InputState.new({ placeholder: "origin/HEAD (default branch)" });
+      editor.base.set_value(config.base ?? "");
       this.editor = editor;
       cx.notify();
     });
@@ -308,9 +317,15 @@ export default class BranchChanges extends View {
   saveLinks(cx) {
     const editor = this.editor;
     if (!editor) return;
-    const text = JSON.stringify({ discover: editor.discover, links: [...editor.links].map(tilde), exclude: [...editor.exclude].map(tilde) }, null, 2) + "\n";
+    const base = editor.base.value().trim() || undefined;
+    const text = JSON.stringify({ base, discover: editor.discover, links: [...editor.links].map(tilde), exclude: [...editor.exclude].map(tilde) }, null, 2) + "\n";
+    const root = this.ctx.self.root;
     cx.spawn(async (cx) => {
       try {
+        if (base && (await exec("git", ["rev-parse", "--verify", "--quiet", `${base}^{commit}`], { cwd: root })).code !== 0) {
+          this.note = `Base "${base}" is not a branch, tag or commit in this repo`;
+          return;
+        }
         await writeTextFile(editor.file, text, editor.original);
         this.closeEditor(); this.note = null;
         if (this.ctx) this.ctx.siblingsAt = 0;
@@ -321,7 +336,7 @@ export default class BranchChanges extends View {
   }
 
   closeEditor() {
-    this.editor?.filter.release();
+    this.editor?.filter.release(); this.editor?.base.release();
     this.editor = null;
   }
 
@@ -367,6 +382,11 @@ export default class BranchChanges extends View {
         .child(v_flex().min_w(0)
           .child(div().text_size(12).child("Show other repos' worktrees on the same branch"))
           .child(div().text_size(11).text_color(t.dim).truncate().child(ctx.matching || !editor.discover ? branch : `${branch}: default branch, nothing matches`))))
+      .child(h_flex().flex_none().px(12).pt(8).gap(8).items_center()
+        .child(div().w(40).flex_none().text_size(12).child("Base"))
+        .child(div().flex_1().h(30).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
+          .child(Input.new(editor.base).h_full().text_size(12).text_color(t.foreground))))
+      .child(div().flex_none().px(12).pt(2).text_size(10).text_color(t.dim).child("Any branch, tag or commit, for a branch stacked on another. Each linked worktree uses its own base."))
       .child(div().flex_none().mx(12).my(8).h(30).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
         .child(Input.new(editor.filter).h_full().text_size(12).text_color(t.foreground)))
       .child(div().flex_1().min_h(0).relative()
@@ -424,6 +444,7 @@ export default class BranchChanges extends View {
         .child(div().font_semibold().child("Branch changes"))
         .child(tag(`${this.files.length} files`))
         .when(this.roots.length > 1, (e) => e.child(tag(`${this.roots.length} repos`)))
+        .when(Boolean(this.baseName), (e) => e.child(tag(`vs ${this.baseName}`)))
         .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`))
         .when(canEdit, (e) => e.child(this.button("links-edit", "Edit links", t, (cx) => this.editLinks(cx)))))
       .when(!this.editor, (el) => el.child(div().flex_1().min_h(44).max_h(this.files.length * 28 + 12).relative().border_b(1).border_color(t.border)
