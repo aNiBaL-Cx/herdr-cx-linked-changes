@@ -32,17 +32,20 @@ The repo of the focused terminal, plus:
 
 ## Links
 
-**Edit links** in the panel header opens this worktree's `branch-changes.json` in the panel. It lives in the worktree's git dir (`git rev-parse --git-dir`), so it is never tracked, never shows as a change, and goes away with the worktree.
+**Edit links** in the panel header swaps the diff for a list of every worktree in the sibling repos:
+
+- **Show other repos' worktrees on the same branch** turns the branch match on or off for this worktree. Turn it off when a branch name matches by accident.
+- **Check a worktree** to always show it: sub-tasks with different branch names, or one backend serving two frontend branches. Rows already shown without a check are tagged `same branch` or `links here`.
+- **Filter** by repo, branch or path. To link a worktree outside the sibling folder, paste its path (`/…`, `~/…` or relative) and press Enter.
+
+Save writes `branch-changes.json` in this worktree's git dir (`git rev-parse --git-dir`), so it is never tracked, never shows as a change, and goes away with the worktree:
 
 ```json
 {
   "discover": true,
-  "links": ["~/code/web/.worktrees/login-ui", "../other-repo"]
+  "links": ["~/code/web/.worktrees/login-ui"]
 }
 ```
-
-- `links`: worktree paths, absolute, `~/…`, or relative to this worktree. Use them when branch names differ (sub-tasks), or when one backend serves two frontend branches.
-- `discover`: `false` turns off the same-branch match for this worktree, for a branch name that matches by accident. Links and back-links still apply.
 
 ## Notes
 
