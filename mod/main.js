@@ -342,7 +342,7 @@ export default class BranchChanges extends View {
       if (!editor.refs.has(path)) {
         editor.refs.set(path, []);
         cx.spawn(async (cx) => {
-          const out = await exec("git", [...READ, "for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes", "refs/tags"], { cwd: path });
+          const out = await exec("git", [...READ, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads", "refs/remotes", "refs/tags"], { cwd: path });
           editor.refs.set(path, out.stdout.split("\n").filter((r) => r && r !== "origin" && !r.endsWith("/HEAD")));
           cx.notify();
         });
