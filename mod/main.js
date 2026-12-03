@@ -1,5 +1,5 @@
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, home } from "herdr";
 
 // Everything a branch changed since it left its base, in this repo and in the worktrees it is
@@ -310,6 +310,8 @@ export default class BranchChanges extends View {
       editor.base = InputState.new({ placeholder: "origin/HEAD (default branch)" });
       editor.base.set_value(config.base ?? "");
       editor.rowBases = new Map();
+      editor.refs = new Map();
+      this.suggest(editor.base, self.root);
       this.editor = editor;
       for (const r of this.candidates()) if (r.shown) this.loadRowBase(r.path, cx);
       cx.notify();
@@ -322,6 +324,7 @@ export default class BranchChanges extends View {
     if (!editor || editor.rowBases.has(path)) return;
     const row = { state: InputState.new({ placeholder: "origin/HEAD" }), file: null, text: null, base: "" };
     editor.rowBases.set(path, row);
+    this.suggest(row.state, path);
     cx.spawn(async (cx) => {
       row.file = `${await gitDirOf(path, null)}/${LINKS_FILE}`;
       row.text = await readTextFile(row.file).catch(() => null);
@@ -329,6 +332,36 @@ export default class BranchChanges extends View {
       row.state.set_value(row.base);
       cx.notify();
     });
+  }
+
+  // A base field lists the worktree's branches and tags that match what is typed.
+  suggest(state, path) {
+    const editor = this.editor;
+    state.on("focus", (_e, cx) => {
+      editor.picker = { state, path };
+      if (!editor.refs.has(path)) {
+        editor.refs.set(path, []);
+        cx.spawn(async (cx) => {
+          const out = await exec("git", [...READ, "for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes", "refs/tags"], { cwd: path });
+          editor.refs.set(path, out.stdout.split("\n").filter((r) => r && r !== "origin" && !r.endsWith("/HEAD")));
+          cx.notify();
+        });
+      }
+      cx.notify();
+    });
+    state.on("blur", (_e, cx) => { if (editor.picker?.state === state) { editor.picker = null; cx.notify(); } });
+    state.on("change", (_e, cx) => cx.notify());
+  }
+
+  baseField(id, state, path, t, height, size) {
+    const editor = this.editor, field = div().w_full().h(height).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
+      .child(Input.new(state).h_full().text_size(size).text_color(t.foreground));
+    const q = state.value().trim().toLowerCase();
+    const matches = editor.picker?.state === state ? (editor.refs.get(path) ?? []).filter((r) => r.toLowerCase().includes(q) && r.toLowerCase() !== q).slice(0, 8) : [];
+    return Popup.new(id, field).flex_1().anchor("top_left").when(matches.length > 0, (el) => el.content(
+      v_flex().min_w(240).p(4).rounded(6).border_1().border_color(t.border).bg(t.raised).shadow_md().children(matches.map((r) =>
+        div().id(`${id}-${r}`).px(8).py(4).rounded(4).cursor_pointer().text_size(size).hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", (_e, cx) => { state.set_value(r); editor.picker = null; cx.notify(); }).child(r)))));
   }
 
   async saveRowBases(shown) {
@@ -418,8 +451,7 @@ export default class BranchChanges extends View {
           .child(div().text_size(11).text_color(t.dim).truncate().child(ctx.matching || !editor.discover ? branch : `${branch}: default branch, nothing matches`))))
       .child(h_flex().flex_none().px(12).pt(8).gap(8).items_center()
         .child(div().w(40).flex_none().text_size(12).child("Base"))
-        .child(div().flex_1().h(30).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
-          .child(Input.new(editor.base).h_full().text_size(12).text_color(t.foreground))))
+        .child(this.baseField("base-own", editor.base, ctx.self.root, t, 30, 12)))
       .child(div().flex_none().px(12).pt(2).text_size(10).text_color(t.dim).child("This worktree's base: any branch, tag or commit, for a branch stacked on another. Each checked worktree below has its own."))
       .child(div().flex_none().mx(12).my(8).h(30).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
         .child(Input.new(editor.filter).h_full().text_size(12).text_color(t.foreground)))
@@ -436,8 +468,7 @@ export default class BranchChanges extends View {
               .when(Boolean(r.linksHere), (e) => e.child(tag("links here", t.ansi4))))
             .when(r.shown && editor.rowBases.has(r.path), (e) => e.child(h_flex().pl(30).pr(8).pb(6).gap(8).items_center()
               .child(div().w(32).flex_none().text_size(11).text_color(t.dim).child("base"))
-              .child(div().flex_1().h(26).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
-                .child(Input.new(editor.rowBases.get(r.path).state).h_full().text_size(11).text_color(t.foreground)))))
+              .child(this.baseField(`base-${r.path}`, editor.rowBases.get(r.path).state, r.path, t, 26, 11))))
         )).when(!rows.length, (e) => e.child(div().p(8).text_size(12).text_color(t.dim).child("No worktrees match. Paste a path and press Enter to link one from elsewhere."))))
         .child(Scrollbar.vertical("links-list").absolute().inset_0()))
       .child(div().flex_none().px(12).pt(6).text_size(10).text_color(t.dim).child("Checked worktrees show in the panel. Unchecking a \"same branch\" or \"links here\" row hides it for this worktree."))
