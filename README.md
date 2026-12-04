@@ -35,7 +35,7 @@ It is read-only: no commits, staging, pushes or branch switches.
 
 - One group per worktree: repository, branch, comparison base, file count and line totals. Groups collapse independently and stay as you left them across refreshes.
 - Three comparison modes: All, Committed, Uncommitted.
-- Automatic discovery of sibling repositories' worktrees on the same branch.
+- Automatic discovery of sibling repositories' worktrees on the same branch, limited to the repositories you pick.
 - Manual links, back-links and exclusions, set per worktree from the panel.
 - An independent comparison base for every worktree, for branches stacked on another branch.
 - Visible bases: fallbacks and missing bases are flagged, never hidden.
@@ -76,6 +76,32 @@ The worktree of the focused terminal (**Current**), plus:
 
 Minus the paths in the current worktree's `exclude`. The current worktree comes first, then manual links, then the rest.
 
+## Repository scope
+
+Discovery looks at every repository in the parent folder. In a folder with many projects that is wasted work, and Edit links fills up with unrelated worktrees. **Repositories** in the panel header (or **Change** in Edit links) picks which repositories automatic discovery looks at.
+
+A repository is a project (`~/code/api`); a worktree is one checkout of it on a branch (`~/code/api/.worktrees/login`). The scope selects repositories; Edit links selects worktrees for one feature. Each repository is listed once, however many worktrees it has.
+
+- **Shared per parent folder.** Every worktree whose main checkout sits in `~/code/` uses the scope of `~/code`. Another parent folder has its own.
+- **Default: every repository.** Until a scope is saved, discovery behaves as before.
+- **After saving,** only selected repositories are scanned: same-branch matches and back-links come only from them, and `git worktree list` never runs for the others. New repositories start unselected. A selected repository that disappears stays selected, shown as Missing, and counts again when it comes back.
+- **Not affected:** the current worktree always shows, manual links show whatever their repository (inside the folder or not), excludes still apply, and `discover: false` still turns matching off. Changing the scope never edits any worktree's `linked-changes.json`.
+- **Discover all repositories** removes the saved scope and goes back to the default. Deselecting everything is different: it saves an empty scope, so only the current worktree and manual links show.
+
+The scope lives outside every repository, in Herdr's data folder:
+
+```json
+// ~/.config/herdr-app/data/linked-changes/scopes.json
+{
+  "version": 1,
+  "scopes": {
+    "/home/me/code": { "repositories": ["/home/me/code/api", "/home/me/code/web"] }
+  }
+}
+```
+
+Paths are the absolute paths git reports, so the same folder reached through a relative path or a trailing slash maps to one entry. A folder reached through two different symlinks can map to two. Save refuses a file that is not valid JSON or changed since the editor opened; an invalid file is reported in the panel, and discovery then looks at every repository until it is fixed. On a remote machine the scope is not used.
+
 ## Edit links
 
 **Edit links** in the panel header opens the editor:
@@ -83,7 +109,7 @@ Minus the paths in the current worktree's `exclude`. The current worktree comes 
 - **Discover worktrees on the same branch** turns branch matching on or off for this worktree. Turn it off when a branch name matches by accident.
 - **Included worktrees** lists the current worktree and every worktree the panel shows, each tagged with why: Current, Same branch, Manual link, Back-link. Unchecking a Same branch or Back-link row adds it to `exclude`; unchecking a Manual link removes the link. The row's tooltip says which.
 - **Base**, on every included worktree, is that worktree's comparison base: any branch, tag or commit. Typing lists matching branches and tags, most recent first.
-- **Available worktrees** lists the rest, with a filter. To link a worktree outside the sibling folder, paste its path (`/…`, `~/…` or relative) and press Enter. Excluded worktrees are tagged Excluded.
+- **Available worktrees** lists the rest from the repositories in scope, with a filter; **Change** opens the repository scope without losing your link edits. To link a worktree outside the sibling folder, paste its path (`/…`, `~/…` or relative) and press Enter. Excluded worktrees are tagged Excluded.
 
 **Cancel** discards every edit. **Save** first checks every base exists and that no config file changed or became invalid since the editor opened; if anything fails, nothing is written and the error says why. Files are then written one at a time, other worktrees' first, then the current one. This is not atomic: if a write fails midway, the error names the files already saved.
 
@@ -124,7 +150,7 @@ A repository with no commits compares against the empty tree.
 
 ## Refresh
 
-The panel watches each shown worktree's folder and refreshes after changes, at most every 3× the last scan time (2 s minimum). It also polls every 15 s, or 5× the last scan time. Sibling discovery and back-links are rescanned every 60 s and after saving links. The selected file, collapsed groups and the mode survive refreshes. Git reads never write under `.git`, so a refresh never triggers the next one.
+The panel watches each shown worktree's folder and refreshes after changes, at most every 3× the last scan time (2 s minimum). It also polls every 15 s, or 5× the last scan time. Sibling discovery and back-links are rescanned every 60 s, after saving links and after saving the repository scope. The selected file, collapsed groups and the mode survive refreshes. Git reads never write under `.git`, so a refresh never triggers the next one.
 
 ## Known limitations
 
@@ -140,6 +166,7 @@ The panel watches each shown worktree's folder and refreshes after changes, at m
 rm ~/.config/herdr-app/mods/linked-changes
 herdr-app do layout.switch '{"name":"main"}'
 rm ~/.config/herdr-app/layouts/linked-changes.json   # if install.sh created it
+rm -r ~/.config/herdr-app/data/linked-changes            # repository scopes
 ```
 
 Config files stay in each worktree's git dir until the worktree is removed; delete them with `rm "$(git rev-parse --git-dir)/linked-changes.json"`.
@@ -157,4 +184,4 @@ Config files stay in each worktree's git dir until the worktree is removed; dele
 node --test test/*.test.mjs
 ```
 
-The tests build throwaway repositories and worktrees in a temp folder and cover discovery, links, back-links, excludes, the three modes, bases and fallbacks, and saving. The UI has no automated tests.
+The tests build throwaway repositories and worktrees in a temp folder and cover discovery, links, back-links, excludes, the three modes, bases and fallbacks, saving, and repository scope (including the number of `git worktree list` runs). The UI has no automated tests.

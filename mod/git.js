@@ -56,19 +56,30 @@ export async function readConfig(io, gitDir, from) {
   return { file, text, raw, discover: raw.discover !== false, links: paths(raw.links), exclude: paths(raw.exclude), base: raw.base ? String(raw.base) : null };
 }
 
-// Every worktree of the other repos in the folder that holds `self`'s main checkout, with its
-// branch and whether its own config links to `self.root`.
-export async function siblings(io, self) {
+// The repositories in `parent`, one per repository: main checkouts and separate-git-dir repos.
+// A linked worktree sitting in `parent` is skipped, its repository lists it. No git commands.
+export async function repositories(io, parent) {
   const script = 'for d in "$1"/*/; do [ -e "$d.git" ] && echo "${d%/}"; done; true';
-  const ls = await io.exec("sh", ["-c", script, "sh", dirname(self.main)], self.root);
-  const repos = ls.stdout.split("\n").filter((d) => d && d !== self.main);
-  const lists = await Promise.all(repos.map(async (main) => {
+  const ls = await io.exec("sh", ["-c", script, "sh", parent], parent);
+  const out = [];
+  for (const dir of ls.stdout.split("\n").filter(Boolean)) {
+    const text = await io.read(`${dir}/.git`).catch(() => null);
+    if (text !== null && /^gitdir: .*\/worktrees\/[^/]+\s*$/m.test(text)) continue;
+    out.push(dir);
+  }
+  return out;
+}
+
+// Every worktree of `repos` (other than `self`'s), with its branch and whether its own config
+// links to `self.root`. Runs `git worktree list` and reads configs only for `repos`.
+export async function siblings(io, self, repos) {
+  const lists = await Promise.all(repos.filter((main) => main !== self.main).map(async (main) => {
     const r = await io.exec("git", ["-C", main, "worktree", "list", "--porcelain"], main);
     if (r.code !== 0) return [];
     const trees = r.stdout.split("\n\n").map((block) => {
       const path = /^worktree (.+)$/m.exec(block)?.[1];
       if (!path || /^bare$/m.test(block) || /^prunable/m.test(block)) return null;
-      return { path, repo: basename(main), branch: /^branch refs\/heads\/(.+)$/m.exec(block)?.[1] ?? null };
+      return { path, repo: basename(main), main, branch: /^branch refs\/heads\/(.+)$/m.exec(block)?.[1] ?? null };
     }).filter(Boolean);
     for (const t of trees) {
       const config = await readConfig(io, await gitDirOf(io, t.path), t.path).catch(() => ({ links: [] }));
@@ -79,6 +90,38 @@ export async function siblings(io, self) {
   return lists.flat();
 }
 
+// ---- Repository scope: which repositories of a parent folder automatic discovery looks at.
+// Stored per parent folder in one file outside every repository:
+//   { "version": 1, "scopes": { "/home/me/code": { "repositories": ["/home/me/code/api"] } } }
+// No entry for a folder means every repository is in scope.
+
+export async function readScopes(io, file) {
+  const text = await io.read(file).catch(() => null);
+  if (text === null) return { file, text, scopes: {} };
+  let data;
+  try { data = JSON.parse(text); } catch (e) { throw new Error(`${tilde(file, io.home)} is not valid JSON (${e.message}); fix or delete it`); }
+  if (!data || typeof data !== "object" || typeof data.scopes !== "object" || !data.scopes) throw new Error(`${tilde(file, io.home)} has no "scopes" object; fix or delete it`);
+  return { file, text, data, scopes: data.scopes };
+}
+
+// The repositories in scope for `parent`, or null when the folder has no scope (all of them).
+export function scopeOf(scopes, parent) {
+  const entry = scopes[parent];
+  return entry && Array.isArray(entry.repositories) ? entry.repositories.map(String) : null;
+}
+
+// Sets (an array, possibly empty) or clears (null) `parent`'s scope. Refuses when the file
+// changed since `text` was read or is not valid JSON.
+export async function saveScope(io, file, text, parent, repositories) {
+  const now = await readScopes(io, file);
+  if (now.text !== text) throw new Error(`${tilde(file, io.home)} changed since the editor opened; reopen it`);
+  const data = now.data ?? { version: 1, scopes: {} };
+  data.scopes = { ...data.scopes };
+  if (repositories) data.scopes[parent] = { repositories: [...repositories].sort() };
+  else delete data.scopes[parent];
+  await io.write(file, JSON.stringify(data, null, 2) + "\n", text);
+}
+
 export async function defaultBranch(io, root) {
   const head = await git(io, root, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
   return head.code === 0 ? head.stdout.trim() : null;
@@ -86,7 +129,9 @@ export async function defaultBranch(io, root) {
 
 // The repos to show for the worktree at `cwd`: itself, its links, and sibling worktrees on its
 // branch or linking to it, minus its excludes. `cache` keeps the sibling scan between calls.
-export async function collect(io, cwd, cache = {}, ttl = 60000) {
+// `scope` is the list of repositories automatic discovery may look at, or null for all, or a
+// function of the parent folder returning one of those.
+export async function collect(io, cwd, cache = {}, ttl = 60000, scope = null) {
   const self = await info(io, cwd);
   if (!self) return null;
   const config = await readConfig(io, self.gitDir, self.root);
@@ -101,8 +146,14 @@ export async function collect(io, cwd, cache = {}, ttl = 60000) {
     if (linked) add(linked.root, linked.repo, "link");
     else add(link, basename(link), "link", { missing: true });
   }
-  if (!cache.siblings || cache.root !== self.root || Date.now() - cache.at > ttl) {
-    cache.siblings = await siblings(io, self); cache.at = Date.now(); cache.root = self.root;
+  const parent = dirname(self.main);
+  if (typeof scope === "function") scope = scope(parent);
+  const scopeKey = JSON.stringify(scope);
+  if (!cache.siblings || cache.root !== self.root || cache.scopeKey !== scopeKey || Date.now() - cache.at > ttl) {
+    const all = await repositories(io, parent);
+    const inScope = scope ? all.filter((r) => scope.includes(r)) : all;
+    cache.siblings = await siblings(io, self, inScope);
+    Object.assign(cache, { at: Date.now(), root: self.root, scopeKey, parent, repositories: all, inScope: inScope.length });
   }
   const branch = (await git(io, self.root, ["branch", "--show-current"])).stdout.trim();
   const origin = await defaultBranch(io, self.root);
@@ -113,7 +164,7 @@ export async function collect(io, cwd, cache = {}, ttl = 60000) {
     if (matching && t.branch === branch) add(t.path, t.repo, "branch");
     if (t.linksHere) add(t.path, t.repo, "backlink");
   }
-  return { self, config, branch, matching, entries: [...entries.values()] };
+  return { self, config, branch, matching, parent, entries: [...entries.values()] };
 }
 
 // What `all` and `committed` compare against: the merge base with the worktree's configured

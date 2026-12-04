@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collect, scan, resolveBase, fileDiff, readConfig, gitDirOf, save, CONFIG_FILE } from "../mod/git.js";
+import { collect, scan, resolveBase, fileDiff, readConfig, gitDirOf, save, repositories, readScopes, scopeOf, saveScope, CONFIG_FILE } from "../mod/git.js";
 
 const home = realpathSync(tmpdir());
 const io = {
@@ -292,5 +292,126 @@ test("save refuses files changed on disk or holding invalid JSON", async () => {
     writeFileSync(rowFile, "{ broken");
     await assert.rejects(save(writer, own, [{ root: b, file: rowFile, text: "{ broken", base: "origin/main" }]), /not valid JSON/);
     assert.equal(readFileSync(rowFile, "utf8"), "{ broken");
+  } finally { w.done(); }
+});
+
+// Counts `git worktree list` runs per repository, to check excluded ones are never enumerated.
+function counting() {
+  const calls = [];
+  return { calls, io: { ...writer, exec: async (cmd, args, cwd) => {
+    if (cmd === "git" && args.includes("worktree")) calls.push(args[args.indexOf("-C") + 1]);
+    return io.exec(cmd, args, cwd);
+  } } };
+}
+
+test("repository scope: none, explicit, empty, and git work skipped for excluded repos", async () => {
+  const w = workspace();
+  try {
+    const api = w.repo("api"), web = w.repo("web"), docs = w.repo("docs"), cli = w.repo("cli");
+    const a = w.worktree(api, "a", "feat/x"), b = w.worktree(web, "b", "feat/x");
+    const d = w.worktree(docs, "d", "feat/x"); w.worktree(cli, "c", "feat/x");
+    const parent = join(w.dir, "code");
+
+    let c = await collect(io, a, {}, 60000, null);
+    assert.deepEqual(c.entries.map((e) => e.root).sort(), [a, b, d, join(cli, ".worktrees", "c")].sort());
+
+    const k = counting();
+    c = await collect(k.io, a, {}, 60000, [web]);
+    assert.deepEqual(c.entries.map((e) => e.root), [a, b]);
+    assert.deepEqual(k.calls, [web]);
+
+    const k2 = counting();
+    c = await collect(k2.io, a, {}, 60000, []);
+    assert.deepEqual(c.entries.map((e) => e.root), [a]);
+    assert.deepEqual(k2.calls, []);
+    assert.equal(c.parent, parent);
+  } finally { w.done(); }
+});
+
+test("repository scope keeps links, honours excludes and discover:false, and limits back-links", async () => {
+  const w = workspace();
+  try {
+    const api = w.repo("api"), web = w.repo("web"), docs = w.repo("docs");
+    const a = w.worktree(api, "a", "feat/x"), b = w.worktree(web, "b", "feat/x"), d = w.worktree(docs, "d", "feat/y");
+    const outside = w.repo("elsewhere", { remote: false });
+    await config(d, { links: [a] });                       // back-link from an out-of-scope repo
+    await config(a, { links: [d, outside] });              // explicit links survive the scope
+    let c = await collect(io, a, {}, 60000, [web]);
+    assert.deepEqual(c.entries.map((e) => [e.root, e.reasons]), [[a, ["current"]], [d, ["link"]], [outside, ["link"]], [b, ["branch"]]]);
+
+    await config(a, { exclude: [b] });
+    c = await collect(io, a, {}, 60000, [web, docs]);
+    assert.deepEqual(c.entries.map((e) => [e.root, e.reasons]), [[a, ["current"]], [d, ["backlink"]]]);
+
+    await config(a, { discover: false });
+    c = await collect(io, a, {}, 60000, [web, docs]);
+    assert.deepEqual(c.entries.map((e) => e.root), [a, d]);
+    c = await collect(io, a, {}, 60000, [web]);
+    assert.deepEqual(c.entries.map((e) => e.root), [a]);
+  } finally { w.done(); }
+});
+
+test("the current worktree shows even when its repository is out of scope", async () => {
+  const w = workspace();
+  try {
+    const api = w.repo("api"), web = w.repo("web");
+    const a = w.worktree(api, "a", "feat/x"), b = w.worktree(web, "b", "feat/x");
+    const c = await collect(io, a, {}, 60000, [web]);
+    assert.deepEqual(c.entries.map((e) => e.root), [a, b]);
+    const c2 = await collect(io, b, {}, 60000, [web]);
+    assert.deepEqual(c2.entries.map((e) => e.root), [b]);
+  } finally { w.done(); }
+});
+
+test("repositories lists each repository once, skipping worktrees placed in the folder", async () => {
+  const w = workspace();
+  try {
+    const api = w.repo("api");
+    const parent = join(w.dir, "code");
+    sh(api, "worktree", "add", "-q", "-b", "feat/z", join(parent, "api-z"));
+    w.worktree(api, "inner", "feat/inner");
+    assert.deepEqual(await repositories(io, parent), [api]);
+  } finally { w.done(); }
+});
+
+test("cache: a new scope rescans, the same scope reuses the scan", async () => {
+  const w = workspace();
+  try {
+    const api = w.repo("api"), web = w.repo("web");
+    const a = w.worktree(api, "a", "feat/x"); w.worktree(web, "b", "feat/x");
+    const k = counting(), cache = {};
+    await collect(k.io, a, cache, 60000, null);
+    await collect(k.io, a, cache, 60000, null);
+    assert.equal(k.calls.length, 1);
+    await collect(k.io, a, cache, 60000, []);
+    await collect(k.io, a, cache, 60000, [web]);
+    assert.deepEqual(k.calls, [web, web]);
+  } finally { w.done(); }
+});
+
+test("scope file: per parent folder, empty differs from none, missing repos kept, safe writes", async () => {
+  const w = workspace();
+  try {
+    const file = join(w.dir, "app", "scopes.json");
+    mkdirSync(join(w.dir, "app"));
+    let s = await readScopes(io, file);
+    assert.equal(scopeOf(s.scopes, "/p"), null);
+    await saveScope(writer, file, s.text, "/p", []);
+    s = await readScopes(io, file);
+    assert.deepEqual(scopeOf(s.scopes, "/p"), []);
+    await saveScope(writer, file, s.text, "/q", ["/q/b", "/q/gone", "/q/a"]);
+    s = await readScopes(io, file);
+    assert.deepEqual(scopeOf(s.scopes, "/q"), ["/q/a", "/q/b", "/q/gone"]);
+    assert.deepEqual(scopeOf(s.scopes, "/p"), []);
+
+    await assert.rejects(saveScope(writer, file, "stale", "/p", null), /changed since the editor opened/);
+    await saveScope(writer, file, s.text, "/p", null);
+    s = await readScopes(io, file);
+    assert.equal(scopeOf(s.scopes, "/p"), null);
+
+    writeFileSync(file, "{ nope");
+    await assert.rejects(readScopes(io, file), /not valid JSON/);
+    await assert.rejects(saveScope(writer, file, "{ nope", "/p", []), /not valid JSON/);
+    assert.equal(readFileSync(file, "utf8"), "{ nope");
   } finally { w.done(); }
 });

@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, home } from "herdr";
-import { collect, scan, fileDiff, readConfig, gitDirOf, save, resolve, tilde, basename, MODES, READ, CONFIG_FILE } from "./git.js";
+import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
+import { collect, scan, fileDiff, readConfig, gitDirOf, save, resolve, tilde, basename, dirname, repositories, readScopes, scopeOf, saveScope, MODES, READ, CONFIG_FILE } from "./git.js";
 
 // Linked Changes: everything a feature changed, in the focused worktree and in the worktrees
 // linked to it, grouped by worktree, against each worktree's own base.
@@ -26,6 +26,8 @@ const ioFor = (on) => ({
 const countLines = (text) => text ? text.split("\n").length - Number(text.endsWith("\n")) : 0;
 const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
 const fileKey = (root, path) => `${root}\0${path}`;
+// Repository scopes, per parent folder, shared by every worktree under it.
+const scopesFile = () => `${appHome()}/data/linked-changes/scopes.json`;
 
 const wideGlyph = /[\p{Ideographic}\p{Emoji_Presentation}\p{Extended_Pictographic}ᄀ-ᅟ⺀-꓏가-힣︐-︙︰-﹯！-｠￠-￦]/gu;
 
@@ -105,7 +107,7 @@ export default class LinkedChanges extends View {
       for (const w of this.ctx?.watches.values() ?? []) w?.cancel();
       this.ctx = { key: next, on, watches: new Map(), doneAt: 0, gap: 2000, pollAt: 0, run: 0, cache: {} };
       this.groups = []; this.open = null; this.closed = false; this.error = null; this.note = null; this.limited = 0;
-      this.closeEditor();
+      this.closeEditor(); this.closeScope();
       this.setLines([]);
     }
     // Each refresh has a number; a slower earlier one (another mode, say) never lands over it.
@@ -116,7 +118,13 @@ export default class LinkedChanges extends View {
       try {
         if (!cwd) { this.groups = []; this.error = "No folder"; return; }
         const io = ioFor(on);
-        const found = await collect(io, cwd, ctx.cache);
+        // Remote machines have no scope file here; they discover every repository.
+        let scopes = {};
+        if (!on) {
+          try { scopes = (await readScopes(io, scopesFile())).scopes; this.scopeError = null; }
+          catch (e) { this.scopeError = `${e.message}. Discovering every repository until it is fixed.`; }
+        }
+        const found = await collect(io, cwd, ctx.cache, undefined, (parent) => scopeOf(scopes, parent));
         if (stale()) return;
         if (!found) { this.groups = []; this.error = "Not a git repository"; return; }
         ctx.self = found.self; ctx.branch = found.branch; ctx.matching = found.matching;
@@ -355,6 +363,90 @@ export default class LinkedChanges extends View {
     if (!r.shown) { if (!r.implicit) links.add(r.path); this.loadRowBase(r.path, cx); }
   }
 
+  // ---- Repository scope ----
+
+  editScope(cx) {
+    const ctx = this.ctx, self = ctx?.self;
+    if (!self || ctx.on || this.scopeEditor) return;
+    const parent = ctx.cache.parent ?? dirname(self.main);
+    cx.spawn(async (cx) => {
+      const io = ioFor(null);
+      let stored;
+      try { stored = await readScopes(io, scopesFile()); }
+      catch (e) { this.note = e.message; return cx.notify(); }
+      const all = await repositories(io, parent);
+      if (ctx !== this.ctx) return;
+      const scope = scopeOf(stored.scopes, parent);
+      const filter = InputState.new({ placeholder: "Filter repositories" });
+      const editor = { parent, text: stored.text, all, configured: scope !== null, selected: new Set(scope ?? all), stored: new Set(scope ?? []), filter, query: "", error: null, saving: false };
+      filter.on("change", (_e, cx) => { editor.query = filter.value().trim().toLowerCase(); cx.notify(); });
+      this.scopeEditor = editor;
+      cx.notify();
+    });
+  }
+
+  closeScope() { this.scopeEditor?.filter.release(); this.scopeEditor = null; }
+
+  // `repositories` is an array, or null to discover every repository again.
+  saveScope(repositories, cx) {
+    const editor = this.scopeEditor;
+    if (!editor || editor.saving) return;
+    editor.saving = true; editor.error = null; cx.notify();
+    cx.spawn(async (cx) => {
+      const io = ioFor(null), file = scopesFile();
+      try {
+        await io.exec("mkdir", ["-p", dirname(file)], appHome());
+        await saveScope(io, file, editor.text, editor.parent, repositories);
+        if (this.scopeEditor !== editor) return;
+        this.closeScope();
+        if (this.ctx) this.ctx.cache = {};
+        this.refresh(cx);
+      } catch (e) { editor.error = `Not saved: ${e?.message ?? e}`; }
+      finally { editor.saving = false; cx.notify(); }
+    });
+  }
+
+  scopeView(t) {
+    const editor = this.scopeEditor, q = editor.query;
+    // Saved repositories that are gone stay selected, so they come back when the folder does.
+    const missing = [...editor.stored].filter((r) => !editor.all.includes(r));
+    const rows = [...editor.all.map((path) => ({ path, missing: false })), ...missing.map((path) => ({ path, missing: true }))]
+      .filter((r) => !q || basename(r.path).toLowerCase().includes(q));
+    const enabled = editor.all.filter((r) => editor.selected.has(r)).length;
+    const toggle = (path) => { if (editor.selected.has(path)) editor.selected.delete(path); else editor.selected.add(path); };
+    return v_flex().flex_1().min_h(0)
+      .child(v_flex().flex_none().px(14).pt(10).gap(2)
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_1().min_w(0).text_size(11).text_color(t.dim).truncate().child(`${tilde(editor.parent, home())}/`))
+          .child(div().flex_none().text_size(11).text_color(t.muted).child(`${enabled} of ${editor.all.length} enabled`)))
+        .child(div().text_size(11).text_color(t.dim).child(editor.configured
+          ? "Repositories automatic worktree discovery looks at. New repositories start unselected."
+          : "No scope saved: discovery looks at every repository. Saving a selection limits it; new repositories then start unselected.")))
+      .child(h_flex().flex_none().px(8).pt(8).gap(2).items_center()
+        .child(this.link("scope-all", "Select all", t, (cx) => { for (const r of editor.all) editor.selected.add(r); cx.notify(); }))
+        .child(this.link("scope-none", "Deselect all", t, (cx) => { editor.selected.clear(); cx.notify(); }))
+        .child(div().flex_1())
+        .when(editor.configured, (e) => e.child(this.link("scope-reset", "Discover all repositories", t, (cx) => this.saveScope(null, cx)))))
+      .child(div().flex_none().mx(12).my(6).h(30).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
+        .child(Input.new(editor.filter).h_full().text_size(12).text_color(t.foreground)))
+      .child(div().flex_1().min_h(0).relative()
+        .child(v_flex().id("scope-list").absolute().inset_0().overflow_y_scroll().px(6).pb(8).children(rows.map((r) =>
+          h_flex().id(`scope-${r.path}`).h(30).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
+            .tooltip(tilde(r.path, home()))
+            .on_click((_e, cx) => { toggle(r.path); cx.notify(); })
+            .child(this.check(editor.selected.has(r.path), t))
+            .child(div().flex_1().min_w(0).text_size(12).truncate().text_color(r.missing ? t.dim : t.foreground).child(basename(r.path)))
+            .when(r.missing, (e) => e.child(this.tag("Missing", t.blocked)))))
+          .when(!rows.length, (e) => e.child(div().px(8).py(4).text_size(11).text_color(t.dim).child(q ? "No repositories match." : "No git repositories in this folder."))))
+        .child(Scrollbar.vertical("scope-list").absolute().inset_0()))
+      .child(div().flex_none().px(14).pt(4).text_size(10).text_color(t.dim).child("Shared by every worktree under this folder. Manual links work whatever is selected here."))
+      .when(Boolean(editor.error), (e) => e.child(div().flex_none().px(12).py(6).text_size(11).text_color(t.ansi1).child(editor.error)))
+      .child(h_flex().flex_none().p(8).gap(8).items_center().border_t(1).border_color(t.border)
+        .child(div().flex_1().min_w(0).text_size(10).text_color(t.dim).truncate().child(`Saved in ${tilde(scopesFile(), home())}`))
+        .child(this.button("scope-cancel", "Cancel", t, (cx) => { this.closeScope(); cx.notify(); }))
+        .child(this.button("scope-save", editor.saving ? "Saving…" : "Save", t, (cx) => this.saveScope([...editor.selected], cx), true)));
+  }
+
   // ---- View ----
 
   check(on, t) {
@@ -429,6 +521,11 @@ export default class LinkedChanges extends View {
           .child(v_flex().px(6).children(included.map((r) => this.worktreeRow(r, t))))
           .child(div().flex_none().px(14).pt(2).text_size(10).text_color(t.dim).child("Base: any branch, tag or commit to compare against, for a branch stacked on another. Empty uses origin's default branch."))
           .child(this.section("Available worktrees", t))
+          .child(h_flex().flex_none().px(14).pb(4).gap(6).items_center()
+            .child(div().text_size(10).text_color(t.dim).child(ctx.cache.repositories
+              ? `Discovering worktrees in ${ctx.cache.inScope} of ${ctx.cache.repositories.length} ${ctx.cache.repositories.length === 1 ? "repository" : "repositories"}.`
+              : "Discovering worktrees in sibling repositories."))
+            .child(this.link("links-scope", "Change", t, (cx) => this.editScope(cx))))
           .child(div().flex_none().mx(12).mb(6).h(30).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
             .child(Input.new(editor.filter).h_full().text_size(12).text_color(t.foreground)))
           .child(v_flex().px(6).children(available.map((r) => this.worktreeRow(r, t))))
@@ -531,16 +628,19 @@ export default class LinkedChanges extends View {
     const meta = (text, color = t.muted) => div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(color).child(text);
     return v_flex().id("changes").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
-        .child(div().font_semibold().child(this.editor ? "Edit Links" : "Linked Changes"))
-        .when(!this.editor, (e) => e
+        .child(div().font_semibold().child(this.scopeEditor ? "Repository Scope" : this.editor ? "Edit Links" : "Linked Changes"))
+        .when(!this.editor && !this.scopeEditor, (e) => e
           .child(meta(plural(total, "file")))
           .when(this.groups.length > 1, (e) => e.child(meta(plural(this.groups.length, "worktree"))))
           .when(failed > 0, (e) => e.child(meta(`${failed} failed`, t.ansi1)))
           .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`)))
-        .when(Boolean(this.editor), (e) => e.child(div().flex_1()))
-        .when(canEdit, (e) => e.child(this.button("links-edit", "Edit links", t, (cx) => this.editLinks(cx)))))
-      .when(Boolean(this.editor), (el) => el.child(this.linksView(t)))
-      .when(!this.editor, (el) => el
+        .when(Boolean(this.editor || this.scopeEditor), (e) => e.child(div().flex_1()))
+        .when(canEdit && !this.scopeEditor, (e) => e
+          .child(this.button("scope-edit", "Repositories", t, (cx) => this.editScope(cx)))
+          .child(this.button("links-edit", "Edit links", t, (cx) => this.editLinks(cx)))))
+      .when(Boolean(this.scopeEditor), (el) => el.child(this.scopeView(t)))
+      .when(Boolean(this.editor) && !this.scopeEditor, (el) => el.child(this.linksView(t)))
+      .when(!this.editor && !this.scopeEditor, (el) => el
         .child(h_flex().flex_none().px(8).py(5).gap(2).items_center().border_b(1).border_color(t.border)
           .children(MODES.map((m) => this.link(`mode-${m}`, MODE_LABELS[m], t, (cx) => this.setMode(m, cx), this.mode === m)))
           .child(div().flex_1())
@@ -553,6 +653,7 @@ export default class LinkedChanges extends View {
           .child(Scrollbar.vertical("changes-list").absolute().inset_0()))
         .when(this.limited > 0, (el) => el.child(div().px(12).py(4).text_size(11).text_color(t.blocked).child(`Showing the first ${MAX_FILES.toLocaleString("en-US")} files; ${plural(this.limited, "file")} not listed`)))
         .child(this.diffArea(t, size)))
+      .when(Boolean(this.scopeError), (e) => e.child(div().px(10).py(6).text_size(11).text_color(t.ansi1).child(this.scopeError)))
       .when(Boolean(this.note), (e) => e.child(div().px(10).py(6).text_size(11).text_color(t.dim).child(this.note)));
   }
 }
