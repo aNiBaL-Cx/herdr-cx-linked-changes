@@ -1,45 +1,95 @@
-# herdr-linked-changes
+# CX Linked Changes
 
-A Changes panel for [herdr-app](https://herdr.dev) that shows everything your branch changed since it left its base, across every repo the work spans.
+**Review the feature, not just the repository.**
 
-The shipped panel shows only uncommitted changes, in the one repo the focused terminal is in. When a feature spans a backend and a frontend repo, you see half of it, and nothing you already committed.
+A feature-centric, cross-repository changes panel for [Herdr](https://herdr.dev).
 
-This panel lists, in one place:
+## The problem
 
-- Every change since the merge base with the default branch: commits, uncommitted edits and untracked files.
-- The same for the linked worktrees in other repos, each file prefixed with its repo name.
+A Changes panel usually shows one repository: the one the focused terminal is in. It often shows only uncommitted edits.
 
-There is no commit box: one button across several repos would be ambiguous.
+A feature rarely lives in one place. An API change and the frontend that uses it sit in two repositories, each in its own git worktree, maybe with an agent working in each. To review the feature you jump between terminals, and you never see what was already committed.
+
+## What Linked Changes does
+
+The panel shows every worktree the feature touches, grouped, each compared against its own base:
+
+```text
+Linked Changes   6 files · 2 worktrees      +299 −10
+All  Committed  Uncommitted        Copy paths  Copy diff
+
+▾ api            feat/login           1 file  +2 −2
+  vs origin/main
+  M config/routes.rb
+
+▾ web            feat/login          5 files +297 −8
+  vs origin/main
+  M src/login/LoginForm.jsx
+  A src/login/validation.js
+  …
+```
+
+It is read-only: no commits, staging, pushes or branch switches.
+
+## Features
+
+- One group per worktree: repository, branch, comparison base, file count and line totals. Groups collapse independently and stay as you left them across refreshes.
+- Three comparison modes: All, Committed, Uncommitted.
+- Automatic discovery of sibling repositories' worktrees on the same branch.
+- Manual links, back-links and exclusions, set per worktree from the panel.
+- An independent comparison base for every worktree, for branches stacked on another branch.
+- Visible bases: fallbacks and missing bases are flagged, never hidden.
+- Copy the changed paths, or the whole feature diff for a coding agent to review.
 
 ## Install
 
+Requires Herdr Desktop (`herdr-app`) 0.1.20 or later. Tested on macOS.
+
 ```sh
-git clone https://github.com/aNiBaL-Cx/herdr-linked-changes ~/projects/herdr-linked-changes
+git clone https://github.com/<owner>/herdr-linked-changes ~/projects/herdr-linked-changes
 ~/projects/herdr-linked-changes/install.sh
 ```
 
-`install.sh` links `mod/` into `~/.config/herdr-app/mods/linked-changes`. If no layout uses the mod yet, it clones Herdr's `main` layout as `linked-changes`, points its Changes panel at the mod and shows it. Updates are a `git pull`: the link picks them up.
+`install.sh` links `mod/` into `~/.config/herdr-app/mods/linked-changes`. If no layout uses the mod yet, it clones Herdr's `main` layout as `linked-changes`, points its Changes panel at the mod and shows it. Updates are a `git pull`.
 
-Back to the stock panel: `herdr-app do layout.switch '{"name":"main"}'`.
+To use it in a layout of your own, set the Changes block's content to `"mod": "linked-changes"`.
 
-## Which repos it shows
+## Comparison modes
 
-The repo of the focused terminal, plus:
+| Mode | Compares | Includes untracked files |
+|---|---|---|
+| All (default) | merge base → working tree | yes |
+| Committed | merge base → `HEAD` | no |
+| Uncommitted | `HEAD` → working tree (staged and unstaged) | yes |
 
-1. **Same branch.** Worktrees of the other repos in the folder that holds this repo's main checkout, when they are on the same branch. With `~/code/api` and `~/code/web`, a worktree of `api` on `feat/login` shows `web`'s worktree on `feat/login`, wherever it lives. Nothing is matched on the default branch (`master`, `main` or `origin/HEAD`), where every repo would match.
-2. **Links.** Paths listed in this worktree's `linked-changes.json`.
-3. **Back-links.** Worktrees whose own `linked-changes.json` lists this one, so a link written once shows on both sides.
+The mode applies to every worktree, to the totals and to the diff of the selected file. It stays selected across refreshes and focus changes.
 
-## Links
+Each mode shows the **net** difference between two states, not a history. A change committed and then undone in the working tree shows in Committed, and not in All.
 
-**Edit links** in the panel header swaps the diff for a list of every worktree in the sibling repos:
+## Which worktrees are shown
 
-- **Show other repos' worktrees on the same branch** turns the branch match on or off for this worktree. Turn it off when a branch name matches by accident.
-- **Checked rows show in the panel.** Same-branch and back-link rows start checked, tagged `same branch` or `links here`; uncheck one to hide it for this worktree. Check any other row to show it too: sub-tasks with different branch names, or one backend serving two frontend branches.
-- **Base** compares against any branch, tag or commit (typing lists matching branches and tags; click one to pick it) instead of the default branch, for a branch stacked on another (`origin/feat/login-api`). Each worktree has its own: the field at the top is this worktree's, and every checked row has a `base` field for that worktree, saved in its own `linked-changes.json`. The header shows `vs <base>` when this worktree's is set.
-- **Filter** by repo, branch or path. To link a worktree outside the sibling folder, paste its path (`/…`, `~/…` or relative) and press Enter.
+The worktree of the focused terminal (**Current**), plus:
 
-Save writes `linked-changes.json` in this worktree's git dir (`git rev-parse --git-dir`), so it is never tracked, never shows as a change, and goes away with the worktree:
+1. **Same branch.** Worktrees of the other repositories in the folder that holds the current repository's main checkout, when they are on the same branch. With `~/code/api` and `~/code/web`, a worktree of `api` on `feat/login` shows `web`'s worktree on `feat/login`, wherever that worktree lives. Nothing matches on the default branch (`main`, `master` or `origin/HEAD`) or on a detached `HEAD`.
+2. **Manual link.** Paths listed in the current worktree's config.
+3. **Back-link.** Worktrees whose own config links to the current one, so a link written once shows on both sides.
+
+Minus the paths in the current worktree's `exclude`. The current worktree comes first, then manual links, then the rest.
+
+## Edit links
+
+**Edit links** in the panel header opens the editor:
+
+- **Discover worktrees on the same branch** turns branch matching on or off for this worktree. Turn it off when a branch name matches by accident.
+- **Included worktrees** lists the current worktree and every worktree the panel shows, each tagged with why: Current, Same branch, Manual link, Back-link. Unchecking a Same branch or Back-link row adds it to `exclude`; unchecking a Manual link removes the link. The row's tooltip says which.
+- **Base**, on every included worktree, is that worktree's comparison base: any branch, tag or commit. Typing lists matching branches and tags, most recent first.
+- **Available worktrees** lists the rest, with a filter. To link a worktree outside the sibling folder, paste its path (`/…`, `~/…` or relative) and press Enter. Excluded worktrees are tagged Excluded.
+
+**Cancel** discards every edit. **Save** first checks every base exists and that no config file changed or became invalid since the editor opened; if anything fails, nothing is written and the error says why. Files are then written one at a time, other worktrees' first, then the current one. This is not atomic: if a write fails midway, the error names the files already saved.
+
+## Configuration
+
+Each worktree keeps its own `linked-changes.json` in its git dir (`git rev-parse --git-dir`), so it is never tracked, never shows as a change, and goes away with the worktree:
 
 ```json
 {
@@ -50,15 +100,61 @@ Save writes `linked-changes.json` in this worktree's git dir (`git rev-parse --g
 }
 ```
 
-`links` are shown on top of the branch match, `exclude` hides a same-branch or back-link worktree.
+| Key | Default | Meaning |
+|---|---|---|
+| `base` | none | Ref to compare against instead of origin's default branch |
+| `discover` | `true` | Show sibling worktrees on the same branch |
+| `links` | `[]` | Worktrees always shown from this one (`~/`, absolute or relative paths) |
+| `exclude` | `[]` | Same-branch or back-link worktrees hidden from this one |
 
-## Notes
+A file that is not valid JSON is reported and never overwritten.
 
-- The diff is against the merge base with the worktree's `base`, or with `origin/HEAD`, falling back to `origin/master`, `origin/main`, then `HEAD`.
-- Sibling repos and back-links are rescanned every 60 seconds and after saving links; your own links on every refresh.
+## Comparison bases
+
+Each group shows what it is compared against, quietly when all is well:
+
+- `vs origin/main`: the merge base with origin's default branch (`origin/HEAD`). The tooltip shows the merge-base commit.
+- `vs origin/feat/x (configured)`: the merge base with the worktree's own `base`.
+- `vs origin/master (fallback)`: `origin/HEAD` is not set, so `origin/master`, then `origin/main`, was used.
+- `vs HEAD` with a warning: no remote default branch exists, so All shows only uncommitted changes and Committed shows nothing.
+- An error in red: the configured base does not exist, or shares no history with `HEAD`. That worktree shows no files rather than a misleading list.
+- In Uncommitted mode every group reads `vs HEAD (uncommitted only)`.
+
+A repository with no commits compares against the empty tree.
+
+## Refresh
+
+The panel watches each shown worktree's folder and refreshes after changes, at most every 3× the last scan time (2 s minimum). It also polls every 15 s, or 5× the last scan time. Sibling discovery and back-links are rescanned every 60 s and after saving links. The selected file, collapsed groups and the mode survive refreshes. Git reads never write under `.git`, so a refresh never triggers the next one.
+
+## Known limitations
+
+- Display limits: 1,000 files, 1,500 diff lines per file, 4,000 characters per line. Each limit is announced where it applies. Copy diff stops at 1 MiB and says so.
+- Renames show as a deletion and an addition.
+- The ref suggestions are mouse-only.
+- On a remote machine the panel polls instead of watching folders, and Edit links is hidden.
 - Herdr never updates a cloned layout. When Herdr changes `main`, clone it again and point the Changes panel at `linked-changes`.
-- On a remote machine the panel polls instead of watching folders, and **Edit links** is hidden.
 
-## License
+## Uninstall
 
-MIT
+```sh
+rm ~/.config/herdr-app/mods/linked-changes
+herdr-app do layout.switch '{"name":"main"}'
+rm ~/.config/herdr-app/layouts/linked-changes.json   # if install.sh created it
+```
+
+Config files stay in each worktree's git dir until the worktree is removed; delete them with `rm "$(git rev-parse --git-dir)/linked-changes.json"`.
+
+## Troubleshooting
+
+- **Code changes do not show up.** Herdr's hot reload does not follow a symlinked mod folder. Switch layouts and back: `herdr-app do layout.switch '{"name":"main"}'`, then your layout.
+- **A worktree you expect is missing.** It must be a worktree of a repository in the same parent folder as the current repository's main checkout, on the same branch, and not on the default branch. Otherwise link it in Edit links.
+- **`vs HEAD` warning.** Run `git remote set-head origin --auto`, or set a `base`.
+- **Check the mod loads.** `herdr-app check ~/.config/herdr-app/mods/linked-changes`, then `herdr-app status`.
+
+## Development
+
+```sh
+node --test test/*.test.mjs
+```
+
+The tests build throwaway repositories and worktrees in a temp folder and cover discovery, links, back-links, excludes, the three modes, bases and fallbacks, and saving. The UI has no automated tests.
