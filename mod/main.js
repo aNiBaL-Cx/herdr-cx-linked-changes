@@ -1,12 +1,14 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, home } from "herdr";
+import { collect, scan, fileDiff, readConfig, gitDirOf, save, resolve, tilde, basename, MODES, READ, CONFIG_FILE } from "./git.js";
 
-// Everything a branch changed since it left its base, in this repo and in the worktrees it is
-// linked to: other repos' worktrees on the same branch, and the paths in linked-changes.json.
+// Linked Changes: everything a feature changed, in the focused worktree and in the worktrees
+// linked to it, grouped by worktree, against each worktree's own base.
 
-const LINKS_FILE = "linked-changes.json";
-const SIBLINGS_TTL = 60000;
+const MAX_FILES = 1000, MAX_LINES = 1500, MAX_LINE = 4000, MAX_COPY = 1 << 20;
+const MODE_LABELS = { all: "All", committed: "Committed", uncommitted: "Uncommitted" };
+const REASONS = { current: "Current", branch: "Same branch", link: "Manual link", backlink: "Back-link" };
 
 function location() {
   const space = spaces().find((s) => s.active), f = focused();
@@ -15,117 +17,15 @@ function location() {
   return { cwd: pane?.cwd || f?.cwd || space?.folder, on };
 }
 const key = () => JSON.stringify(location());
-// Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie):
-// the folder watch would see it, and every refresh would start the next one.
-const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
+const ioFor = (on) => ({
+  home: home(),
+  exec: (cmd, args, cwd) => exec(cmd, args, { cwd, on }),
+  read: (path) => readTextFile(path, { on }),
+  write: (path, text, expected) => writeTextFile(path, text, expected),
+});
 const countLines = (text) => text ? text.split("\n").length - Number(text.endsWith("\n")) : 0;
-const dirname = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
-const basename = (p) => p.slice(p.lastIndexOf("/") + 1);
-const tilde = (p) => p.startsWith(home() + "/") ? "~" + p.slice(home().length) : p;
-
-// "~/x", "/x" or relative to `from`, with "." and ".." folded.
-function resolve(path, from) {
-  const full = path.startsWith("~/") ? home() + path.slice(1) : path.startsWith("/") ? path : `${from}/${path}`;
-  const out = [];
-  for (const part of full.split("/")) {
-    if (part === "..") out.pop();
-    else if (part && part !== ".") out.push(part);
-  }
-  return "/" + out.join("/");
-}
-
-async function info(path, on) {
-  const r = await exec("git", ["-C", path, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-dir"], { on });
-  if (r.code !== 0) return null;
-  const [root, common, gitDir] = r.stdout.trim().split("\n");
-  const main = common.endsWith("/.git") ? dirname(common) : common;
-  return { root, gitDir, main, repo: basename(main) };
-}
-
-async function readLinks(gitDir, from, on) {
-  const text = await readTextFile(`${gitDir}/${LINKS_FILE}`, { on }).catch(() => null);
-  if (text === null) return { discover: true, links: [], exclude: [], base: null };
-  let config;
-  try { config = JSON.parse(text); } catch (e) { throw new Error(`${LINKS_FILE}: ${e.message}`); }
-  const paths = (list) => (list ?? []).map((l) => resolve(String(l), from));
-  return { discover: config.discover !== false, links: paths(config.links), exclude: paths(config.exclude), base: config.base ? String(config.base) : null };
-}
-
-// A linked worktree's .git is a file naming its git dir; a main checkout's is the git dir.
-async function gitDirOf(worktree, on) {
-  const text = await readTextFile(`${worktree}/.git`, { on }).catch(() => null);
-  const match = text && /^gitdir: (.+)$/m.exec(text);
-  return match ? resolve(match[1].trim(), worktree) : `${worktree}/.git`;
-}
-
-// Every worktree of the other repos in the folder that holds this repo's main checkout,
-// with its branch and whether its own links name `root`.
-async function siblings(self, on) {
-  const script = 'for d in "$1"/*/; do [ -e "$d.git" ] && echo "${d%/}"; done; true';
-  const ls = await exec("sh", ["-c", script, "sh", dirname(self.main)], { on });
-  const repos = ls.stdout.split("\n").filter((d) => d && d !== self.main);
-  const lists = await Promise.all(repos.map(async (main) => {
-    const r = await exec("git", ["-C", main, "worktree", "list", "--porcelain"], { on });
-    if (r.code !== 0) return [];
-    const trees = r.stdout.split("\n\n").map((block) => {
-      const path = /^worktree (.+)$/m.exec(block)?.[1];
-      if (!path || /^bare$/m.test(block)) return null;
-      return { path, repo: basename(main), branch: /^branch refs\/heads\/(.+)$/m.exec(block)?.[1] ?? null };
-    }).filter(Boolean);
-    for (const t of trees) {
-      const links = await readLinks(await gitDirOf(t.path, on), t.path, on).catch(() => ({ links: [] }));
-      t.linksHere = links.links.includes(self.root);
-    }
-    return trees;
-  }));
-  return lists.flat();
-}
-
-// The merge base with the worktree's own base when it names one (a stacked branch), else with
-// origin's default branch; HEAD when there is no remote base.
-async function branchBase(git, custom, label) {
-  if (custom) {
-    const mb = await git(["merge-base", custom, "HEAD"]);
-    if (mb.code !== 0) throw new Error(`${label}: base "${custom}" not found`);
-    return mb.stdout.trim();
-  }
-  const head = await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  for (const ref of [head.code === 0 ? head.stdout.trim() : null, "origin/master", "origin/main"]) {
-    if (!ref) continue;
-    const mb = await git(["merge-base", ref, "HEAD"]);
-    if (mb.code === 0) return mb.stdout.trim();
-  }
-  return "HEAD";
-}
-
-async function defaultBranch(git) {
-  const head = await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  return head.code === 0 ? head.stdout.trim().replace(/^[^/]+\//, "") : null;
-}
-
-async function scan(root, on, label) {
-  const git = (args) => exec("git", [...READ, ...args], { cwd: root, on });
-  const config = await readLinks(await gitDirOf(root, on), root, on).catch(() => ({ base: null }));
-  const base = await branchBase(git, config.base, label);
-  const [names, nums, untracked] = await Promise.all([
-    git(["diff", base, "--name-status", "-z", "--no-renames"]),
-    git(["diff", base, "--numstat", "-z", "--no-renames"]),
-    git(["ls-files", "--others", "--exclude-standard", "-z"]),
-  ]);
-  for (const r of [names, nums, untracked]) if (r.code !== 0) throw new Error(`${label}: ${r.stderr.trim()}`);
-  const stats = {};
-  for (const entry of nums.stdout.split("\0")) {
-    const [a, d, ...parts] = entry.split("\t");
-    if (parts.length) stats[parts.join("\t")] = { add: Number(a) || 0, del: Number(d) || 0, binary: a === "-" };
-  }
-  const files = [], n = names.stdout.split("\0");
-  for (let i = 0; i + 1 < n.length; i += 2) {
-    const s = n[i][0], path = n[i + 1];
-    files.push({ root, label, base, path, status: "ADU".includes(s) ? s : "M", fresh: false, ...(stats[path] ?? { add: 0, del: 0 }) });
-  }
-  for (const path of untracked.stdout.split("\0").filter(Boolean)) files.push({ root, label, base, path, status: "A", fresh: true, add: 0, del: 0 });
-  return files;
-}
+const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+const fileKey = (root, path) => `${root}\0${path}`;
 
 const wideGlyph = /[\p{Ideographic}\p{Emoji_Presentation}\p{Extended_Pictographic}ᄀ-ᅟ⺀-꓏가-힣︐-︙︰-﹯！-｠￠-￦]/gu;
 
@@ -153,9 +53,25 @@ function diffRows(lines) {
   });
 }
 
-export default class BranchChanges extends View {
+// Caps a diff for display and says so when it does.
+function capLines(lines) {
+  const out = lines.slice(0, MAX_LINES).map((l) => l.length > MAX_LINE ? l.slice(0, MAX_LINE) + "… (line truncated)" : l);
+  if (lines.length > MAX_LINES) out.push(`… diff truncated: showing ${MAX_LINES.toLocaleString("en-US")} of ${lines.length.toLocaleString("en-US")} lines`);
+  return out;
+}
+
+// A new file's text as an all-added diff.
+function addedDiff(text, path) {
+  if (text === null) return { lines: [`Cannot preview ${path} (unreadable)`], add: 0 };
+  if (text.includes("\0")) return { lines: ["Binary file · no text diff"], add: 0 };
+  const add = countLines(text);
+  return { lines: [`@@ -0,0 +1,${add} @@`, ...text.replace(/\n$/, "").split("\n").map((l) => `+${l}`)], add };
+}
+
+export default class LinkedChanges extends View {
   init(_props, cx) {
-    this.files = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.roots = [];
+    this.mode = "all"; this.mode_ = "all"; this.collapsed = new Set();
+    this.groups = []; this.rows = []; this.longest = 0; this.gutterChars = 4;
     this.refresh(cx);
     cx.timer.every(500, cx => this.tick(cx));
   }
@@ -181,94 +97,75 @@ export default class BranchChanges extends View {
     });
   }
 
-  // The repos shown: this one, its links, and sibling worktrees on its branch or linking here.
-  async group(ctx, cwd, on) {
-    const self = ctx.self ??= await info(cwd, on);
-    if (!self) return null;
-    const git = (args) => exec("git", [...READ, ...args], { cwd: self.root, on });
-    const config = await readLinks(self.gitDir, self.root, on);
-    const shown = new Map([[self.root, self.repo]]), missing = [];
-    for (const link of config.links) {
-      const linked = await info(link, on);
-      if (linked) shown.set(linked.root, linked.repo); else missing.push(link);
-    }
-    if (!ctx.siblings || Date.now() - ctx.siblingsAt > SIBLINGS_TTL) {
-      ctx.siblings = await siblings(self, on);
-      ctx.siblingsAt = Date.now();
-    }
-    const [branch, main] = await Promise.all([git(["branch", "--show-current"]), defaultBranch(git)]);
-    const name = branch.stdout.trim();
-    // On the default branch every repo would match.
-    const match = config.discover && name && name !== main && name !== "master" && name !== "main";
-    for (const t of ctx.siblings) {
-      if (((match && t.branch === name) || t.linksHere) && !config.exclude.includes(t.path)) shown.set(t.path, t.repo);
-    }
-    ctx.branch = name; ctx.matching = Boolean(match); this.baseName = config.base;
-    return { self, shown, missing };
-  }
+  get files() { return this.groups.flatMap((g) => g.files.map((f) => ({ ...f, root: g.root, group: g }))); }
 
   refresh(cx) {
     const { cwd, on } = location(), next = key();
     if (next !== this.ctx?.key) {
       for (const w of this.ctx?.watches.values() ?? []) w?.cancel();
-      this.ctx = { key: next, on, watches: new Map(), doneAt: 0, gap: 2000, pollAt: 0 };
-      this.files = []; this.roots = []; this.open = null; this.closed = false; this.error = null; this.note = null; this.limited = false; this.baseName = null;
+      this.ctx = { key: next, on, watches: new Map(), doneAt: 0, gap: 2000, pollAt: 0, run: 0, cache: {} };
+      this.groups = []; this.open = null; this.closed = false; this.error = null; this.note = null; this.limited = 0;
       this.closeEditor();
       this.setLines([]);
     }
-    const ctx = this.ctx, started = Date.now();
+    // Each refresh has a number; a slower earlier one (another mode, say) never lands over it.
+    const ctx = this.ctx, run = ++ctx.run, mode = this.mode, started = Date.now();
+    const stale = () => ctx !== this.ctx || run !== ctx.run;
     ctx.dirty = false; ctx.loading = true; ctx.pollAt = started + 15000;
     cx.spawn(async (cx) => {
       try {
-        if (!cwd) return;
-        const group = await this.group(ctx, cwd, on);
-        if (ctx !== this.ctx) return;
-        if (!group) { this.files = []; this.error = "Not a git repository"; return; }
-        const entries = [...group.shown];
-        for (const [root] of entries) this.watch(root, ctx, cx);
+        if (!cwd) { this.groups = []; this.error = "No folder"; return; }
+        const io = ioFor(on);
+        const found = await collect(io, cwd, ctx.cache);
+        if (stale()) return;
+        if (!found) { this.groups = []; this.error = "Not a git repository"; return; }
+        ctx.self = found.self; ctx.branch = found.branch; ctx.matching = found.matching;
+        for (const e of found.entries) if (!e.missing) this.watch(e.root, ctx, cx);
+        const scans = await Promise.all(found.entries.map((e) =>
+          e.missing ? { root: e.root, files: [], error: "Worktree not found" } : scan(io, e.root, mode)));
+        if (stale()) return;
         // Two worktrees of one repo need their folder names to tell them apart.
-        const labels = entries.map(([root, repo]) => entries.filter(([, r]) => r === repo).length > 1 ? `${repo}:${basename(root)}` : repo);
-        const multi = entries.length > 1;
-        const lists = await Promise.all(entries.map(([root], i) => scan(root, on, labels[i])));
-        if (ctx !== this.ctx) return;
-        const all = lists.flat().map((f) => ({ ...f, id: multi ? `${f.label}/${f.path}` : f.path }));
-        this.roots = entries.map(([root]) => root); this.files = all.slice(0, 1000); this.limited = all.length > 1000; this.error = null;
-        this.note = group.missing.length ? `Links not found: ${group.missing.join(", ")}` : null;
-        if (this.open && !this.files.some((f) => f.id === this.open)) { this.open = null; this.setLines([]); }
-        if (!this.open && !this.closed && this.files.length) this.open = this.files[0].id;
-        if (this.open) {
-          try { await this.load(this.open, ctx); }
-          catch { if (ctx === this.ctx) this.setLines(["Cannot preview this diff (too large or unreadable)"]); }
-        }
-      } catch (e) { if (ctx === this.ctx) this.error = String(e); }
+        const label = (e) => found.entries.filter((x) => x.repo === e.repo).length > 1 ? `${e.repo} · ${basename(e.root)}` : e.repo;
+        let left = MAX_FILES, cut = 0;
+        this.groups = found.entries.map((e, i) => {
+          const s = scans[i], files = s.files.slice(0, Math.max(0, left));
+          left -= files.length; cut += s.files.length - files.length;
+          return { ...s, ...e, label: label(e), files, total: s.files.length,
+            add: s.files.reduce((n, f) => n + f.add, 0), del: s.files.reduce((n, f) => n + f.del, 0) };
+        });
+        this.limited = cut; this.error = null; this.mode_ = mode;
+        if (this.open && !this.files.some((f) => fileKey(f.root, f.path) === this.open)) { this.open = null; this.setLines([]); }
+        if (!this.open && !this.closed) { const first = this.files[0]; if (first) this.open = fileKey(first.root, first.path); }
+        if (this.open) await this.load(this.open, ctx, run);
+      } catch (e) { if (!stale()) this.error = String(e?.message ?? e); }
       finally {
-        // Slow repos refresh less often, so a busy folder watch cannot keep Git running.
-        const took = Date.now() - started;
-        ctx.loading = false; ctx.doneAt = Date.now(); ctx.gap = Math.max(2000, 3 * took); ctx.pollAt = ctx.doneAt + Math.max(15000, 5 * took);
+        if (run === ctx.run) {
+          // Slow repos refresh less often, so a busy folder watch cannot keep Git running.
+          const took = Date.now() - started;
+          ctx.loading = false; ctx.doneAt = Date.now(); ctx.gap = Math.max(2000, 3 * took); ctx.pollAt = ctx.doneAt + Math.max(15000, 5 * took);
+        }
         cx.notify();
       }
     });
   }
 
-  async load(id, ctx) {
-    const file = this.files.find((f) => f.id === id);
+  async load(id, ctx, run = ctx.run) {
+    const file = this.files.find((f) => fileKey(f.root, f.path) === id);
     if (!file) return;
     let lines;
-    if (file.fresh) {
-      const text = await readTextFile(`${file.root}/${file.path}`, { on: ctx.on }).catch(() => null);
-      if (text === null) lines = ["Cannot preview this file (binary, too large, or unreadable)"];
-      else if (text.includes("\0")) lines = ["Binary file · no text diff"];
-      else {
-        file.add = countLines(text);
-        lines = [`@@ -0,0 +1,${file.add} @@`, ...text.slice(0, 400000).replace(/\n$/, "").split("\n").slice(0, 1500).map(l => `+${l}`)];
+    try {
+      if (file.fresh) {
+        const text = await readTextFile(`${file.root}/${file.path}`, { on: ctx.on }).catch(() => null);
+        const d = addedDiff(text, file.path);
+        file.group.files.find((f) => f.path === file.path).add = d.add;
+        lines = d.lines;
+      } else {
+        const out = await fileDiff(ioFor(ctx.on), file.root, file.group.range, file.path);
+        const all = out.replace(/\n$/, "").split("\n"), first = all.findIndex((l) => l.startsWith("@@"));
+        lines = first < 0 ? [file.binary ? "Binary file changed" : "No text diff (mode change only)"] : all.slice(first);
       }
-    } else {
-      const r = await exec("git", [...READ, "diff", file.base, "--no-ext-diff", "--no-textconv", "--no-color", "--", file.path], { cwd: file.root, on: ctx.on });
-      if (r.code !== 0) throw new Error(r.stderr);
-      const all = r.stdout.replace(/\n$/, "").split("\n"), first = all.findIndex((l) => l.startsWith("@@"));
-      lines = first < 0 ? [file.binary ? "Binary file changed" : "No text diff available"] : all.slice(first);
-    }
-    if (ctx === this.ctx && this.open === id) this.setLines(lines.slice(0, 1500).map(line => line.length > 4000 ? line.slice(0, 4000) + "… (line truncated)" : line));
+    } catch (e) { lines = [`Cannot show this diff: ${e?.message ?? e}`]; }
+    if (ctx === this.ctx && run === ctx.run && this.open === id) this.setLines(capLines(lines));
   }
 
   setLines(lines) {
@@ -281,55 +178,106 @@ export default class BranchChanges extends View {
     this.open = this.open === id ? null : id; this.setLines([]); this.note = null;
     this.closed = !this.open;
     const ctx = this.ctx;
-    if (this.open) cx.spawn(async (cx) => {
-      try { await this.load(id, ctx); }
-      catch (e) { if (ctx === this.ctx && this.open === id) this.note = `Cannot preview this diff (too large or unreadable): ${e}`; }
-      cx.notify();
-    });
+    if (this.open) cx.spawn(async (cx) => { await this.load(id, ctx); cx.notify(); });
     cx.notify();
   }
+
+  setMode(mode, cx) {
+    if (mode === this.mode) return;
+    this.mode = mode; this.setLines([]);
+    this.refresh(cx);
+  }
+
+  // ---- Copy ----
+
+  header(g) {
+    const r = g.range;
+    const base = g.error ? `error: ${g.error}` : r ? `${MODE_LABELS[this.mode_]} vs ${r.label}${g.base?.commit ? ` (${g.base.commit.slice(0, 10)})` : ""}` : "";
+    const warn = g.base?.warning ? ` · ${g.base.warning}` : "";
+    return `## ${g.repo} · ${tilde(g.root, home())} · ${g.base?.branch || "detached HEAD"} · ${base}${warn}`;
+  }
+
+  copyFiles(cx) {
+    const text = this.groups.map((g) => [this.header(g), ...g.files.map((f) => `${f.status} ${f.path}`),
+      ...(g.total > g.files.length ? [`… ${g.total - g.files.length} more not listed`] : [])].join("\n")).join("\n\n");
+    cx.write_to_clipboard(text + "\n");
+    this.note = `Copied ${plural(this.files.length, "path")}`;
+    cx.notify();
+  }
+
+  copyDiff(cx) {
+    const ctx = this.ctx, io = ioFor(ctx.on), groups = this.groups, mode = this.mode_;
+    this.note = "Copying…"; cx.notify();
+    cx.spawn(async (cx) => {
+      const parts = [`# Linked changes · mode: ${MODE_LABELS[mode]}`];
+      let size = 0, cut = false;
+      const push = (s) => { if (cut) return; if (size + s.length > MAX_COPY) { cut = true; return; } parts.push(s); size += s.length; };
+      for (const g of groups) {
+        push(this.header(g));
+        if (g.error || !g.range) continue;
+        const tracked = g.files.filter((f) => !f.fresh).map((f) => f.path);
+        if (tracked.length) {
+          const x = await io.exec("git", [...READ, "diff", g.range.from, ...(g.range.to ? [g.range.to] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--", ...tracked], g.root);
+          push(x.code === 0 ? x.stdout : `[git diff failed: ${x.stderr.trim()}]`);
+        }
+        for (const f of g.files.filter((f) => f.fresh)) {
+          const text = await io.read(`${g.root}/${f.path}`).catch(() => null);
+          push(`--- /dev/null\n+++ b/${f.path} (untracked)\n${addedDiff(text, f.path).lines.join("\n")}`);
+        }
+        if (g.total > g.files.length) push(`[${g.total - g.files.length} more files not included]`);
+      }
+      if (cut) parts.push(`[truncated at ${MAX_COPY / 1024} KiB: this is not the complete diff]`);
+      if (ctx !== this.ctx) return;
+      cx.write_to_clipboard(parts.join("\n\n") + "\n");
+      this.note = cut ? "Copied the diff, truncated at 1 MiB" : "Copied the diff of every shown worktree";
+      cx.notify();
+    });
+  }
+
+  // ---- Edit links ----
 
   editLinks(cx) {
     const ctx = this.ctx, self = ctx?.self;
     if (!self || ctx.on || this.editor) return;
-    const file = `${self.gitDir}/${LINKS_FILE}`;
     cx.spawn(async (cx) => {
-      const original = await readTextFile(file).catch(() => null);
+      const io = ioFor(null);
       let config;
-      try { config = await readLinks(self.gitDir, self.root, null); }
-      catch (e) { this.note = `${e.message}: fix or delete ${file}`; return cx.notify(); }
+      try { config = await readConfig(io, self.gitDir, self.root); }
+      catch (e) { this.note = e.message; return cx.notify(); }
       if (ctx !== this.ctx) return;
       const filter = InputState.new({ placeholder: "Filter, or paste a worktree path and press Enter" });
-      const editor = { file, original, discover: config.discover, links: new Set(config.links), exclude: new Set(config.exclude), filter, query: "" };
+      const editor = { file: config.file, text: config.text, raw: config.raw, discover: config.discover, links: new Set(config.links), exclude: new Set(config.exclude), filter, query: "", rowBases: new Map(), refs: new Map(), error: null };
       filter.on("change", (_e, cx) => { editor.query = filter.value().trim(); cx.notify(); });
       filter.on("submit", (_e, cx) => {
         const q = editor.query;
         if (!/^[~/.]/.test(q)) return;
-        editor.links.add(resolve(q, self.root)); filter.set_value(""); editor.query = ""; cx.notify();
+        const path = resolve(q, self.root, home());
+        editor.links.add(path); editor.exclude.delete(path); this.loadRowBase(path, cx);
+        filter.set_value(""); editor.query = ""; cx.notify();
       });
       editor.base = InputState.new({ placeholder: "origin/HEAD (default branch)" });
       editor.base.set_value(config.base ?? "");
-      editor.rowBases = new Map();
-      editor.refs = new Map();
-      this.suggest(editor.base, self.root);
       this.editor = editor;
+      this.suggest(editor.base, self.root);
       for (const r of this.candidates()) if (r.shown) this.loadRowBase(r.path, cx);
       cx.notify();
     });
   }
 
-  // The base field of a shown worktree, read from and saved to that worktree's own file.
+  // The base field of an included worktree, read from and saved to that worktree's own file.
   loadRowBase(path, cx) {
     const editor = this.editor;
     if (!editor || editor.rowBases.has(path)) return;
-    const row = { state: InputState.new({ placeholder: "origin/HEAD" }), file: null, text: null, base: "" };
+    const row = { state: InputState.new({ placeholder: "origin/HEAD" }), file: null, text: null, base: "", error: null, ready: false };
     editor.rowBases.set(path, row);
     this.suggest(row.state, path);
     cx.spawn(async (cx) => {
-      row.file = `${await gitDirOf(path, null)}/${LINKS_FILE}`;
-      row.text = await readTextFile(row.file).catch(() => null);
-      try { row.base = row.text ? String(JSON.parse(row.text).base ?? "") : ""; } catch { row.base = ""; }
-      row.state.set_value(row.base);
+      const io = ioFor(null);
+      try {
+        const config = await readConfig(io, await gitDirOf(io, path), path);
+        row.file = config.file; row.text = config.text; row.base = config.base ?? ""; row.ready = true;
+        if (this.editor === editor) row.state.set_value(row.base);
+      } catch (e) { row.error = e.message; }
       cx.notify();
     });
   }
@@ -338,6 +286,7 @@ export default class BranchChanges extends View {
   suggest(state, path) {
     const editor = this.editor;
     state.on("focus", (_e, cx) => {
+      if (this.editor !== editor) return;
       editor.picker = { state, path };
       if (!editor.refs.has(path)) {
         editor.refs.set(path, []);
@@ -353,6 +302,70 @@ export default class BranchChanges extends View {
     state.on("change", (_e, cx) => cx.notify());
   }
 
+  saveLinks(cx) {
+    const editor = this.editor, self = this.ctx?.self;
+    if (!editor || !self || editor.saving) return;
+    const base = editor.base.value().trim();
+    const value = { ...editor.raw, base: base || undefined, discover: editor.discover, links: [...editor.links].map((p) => tilde(p, home())), exclude: [...editor.exclude].map((p) => tilde(p, home())) };
+    if (!value.base) delete value.base;
+    const shown = new Set(this.candidates().filter((r) => r.shown).map((r) => r.path));
+    const rows = [...editor.rowBases].filter(([path, row]) => shown.has(path) && row.ready)
+      .map(([path, row]) => ({ root: path, file: row.file, text: row.text, base: row.state.value().trim() }));
+    editor.saving = true; editor.error = null; cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await save(ioFor(null), { root: self.root, file: editor.file, text: editor.text, value }, rows);
+        if (this.editor !== editor) return;
+        this.closeEditor(); this.note = null;
+        if (this.ctx) this.ctx.cache = {};
+        this.refresh(cx);
+      } catch (e) { editor.error = `Not saved: ${e?.message ?? e}`; }
+      finally { editor.saving = false; cx.notify(); }
+    });
+  }
+
+  closeEditor() {
+    const editor = this.editor;
+    this.editor = null;
+    editor?.filter.release(); editor?.base.release();
+    for (const row of editor?.rowBases.values() ?? []) row.state.release();
+  }
+
+  // Every worktree the panel could show, with why it is (or would be) included.
+  candidates() {
+    const ctx = this.ctx, editor = this.editor, self = ctx.self;
+    const rows = new Map();
+    for (const t of ctx.cache.siblings ?? []) rows.set(t.path, { ...t });
+    for (const path of [...editor.links, ...editor.exclude]) if (!rows.has(path)) rows.set(path, { path, repo: basename(path), branch: null });
+    return [...rows.values()]
+      .filter((r) => r.path !== self.root)
+      .map((r) => {
+        const auto = editor.discover && ctx.matching && r.branch === ctx.branch;
+        const reasons = [...(editor.links.has(r.path) ? ["link"] : []), ...(auto ? ["branch"] : []), ...(r.linksHere ? ["backlink"] : [])];
+        const implicit = auto || Boolean(r.linksHere), excluded = editor.exclude.has(r.path);
+        return { ...r, reasons, implicit, excluded, shown: editor.links.has(r.path) || (implicit && !excluded) };
+      })
+      .sort((a, b) => (b.implicit - a.implicit) || a.repo.localeCompare(b.repo) || a.path.localeCompare(b.path));
+  }
+
+  toggle(r, cx) {
+    const { links, exclude } = this.editor;
+    links.delete(r.path); exclude.delete(r.path);
+    if (r.shown && r.implicit) exclude.add(r.path);
+    if (!r.shown) { if (!r.implicit) links.add(r.path); this.loadRowBase(r.path, cx); }
+  }
+
+  // ---- View ----
+
+  check(on, t) {
+    return div().w(14).h(14).flex_none().rounded(3).border_1().border_color(on ? t.accent : t.dim).bg(on ? t.accent : t.background)
+      .flex().items_center().justify_center().text_size(10).text_color(t.solid_foreground).child(on ? "✓" : "");
+  }
+
+  tag(text, color) {
+    return div().flex_none().px(5).py(1).rounded(4).border_1().border_color(color).text_size(10).text_color(color).child(text);
+  }
+
   baseField(id, state, path, t, height, size) {
     const editor = this.editor, field = div().w_full().h(height).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
       .child(Input.new(state).h_full().text_size(size).text_color(t.foreground));
@@ -364,118 +377,68 @@ export default class BranchChanges extends View {
           .on_mouse_down("left", (_e, cx) => { state.set_value(r); editor.picker = null; cx.notify(); }).child(r)))));
   }
 
-  async saveRowBases(shown) {
-    for (const [path, row] of this.editor.rowBases) {
-      const base = row.state.value().trim();
-      if (!row.file || !shown.has(path) || base === row.base) continue;
-      if (base && (await exec("git", ["rev-parse", "--verify", "--quiet", `${base}^{commit}`], { cwd: path })).code !== 0) {
-        throw new Error(`Base "${base}" is not a branch, tag or commit in ${tilde(path)}`);
-      }
-      let config = {};
-      try { config = row.text ? JSON.parse(row.text) : {}; } catch { /* rewritten below */ }
-      if (base) config.base = base; else delete config.base;
-      await writeTextFile(row.file, JSON.stringify(config, null, 2) + "\n", row.text);
-    }
+  section(title, t) {
+    return div().flex_none().px(14).pt(10).pb(4).text_size(10).font_semibold().text_color(t.dim).child(title.toUpperCase());
   }
 
-  saveLinks(cx) {
-    const editor = this.editor;
-    if (!editor) return;
-    const base = editor.base.value().trim() || undefined;
-    const text = JSON.stringify({ base, discover: editor.discover, links: [...editor.links].map(tilde), exclude: [...editor.exclude].map(tilde) }, null, 2) + "\n";
-    const root = this.ctx.self.root;
-    cx.spawn(async (cx) => {
-      try {
-        if (base && (await exec("git", ["rev-parse", "--verify", "--quiet", `${base}^{commit}`], { cwd: root })).code !== 0) {
-          this.note = `Base "${base}" is not a branch, tag or commit in this repo`;
-          return;
-        }
-        await this.saveRowBases(new Set(this.candidates().filter((r) => r.shown).map((r) => r.path)));
-        await writeTextFile(editor.file, text, editor.original);
-        this.closeEditor(); this.note = null;
-        if (this.ctx) this.ctx.siblingsAt = 0;
-        this.refresh(cx);
-      } catch (e) { this.note = `Save failed: ${e.message ?? e}`; }
-      cx.notify();
-    });
-  }
-
-  closeEditor() {
-    this.editor?.filter.release(); this.editor?.base.release();
-    for (const row of this.editor?.rowBases.values() ?? []) row.state.release();
-    this.editor = null;
-  }
-
-  // Every worktree the panel could show: linked first, then same branch, then the rest.
-  candidates() {
-    const ctx = this.ctx, editor = this.editor, self = ctx.self;
-    const rows = new Map();
-    for (const t of ctx.siblings ?? []) rows.set(t.path, { ...t });
-    for (const path of [...editor.links, ...editor.exclude]) if (!rows.has(path)) rows.set(path, { path, repo: basename(path), branch: null });
-    const q = editor.query.toLowerCase();
-    return [...rows.values()]
-      .filter((r) => r.path !== self.root)
-      .map((r) => {
-        // Same branch and back-links show unless excluded; anything else shows when linked.
-        const auto = editor.discover && ctx.matching && r.branch === ctx.branch, implicit = auto || Boolean(r.linksHere);
-        return { ...r, auto, implicit, shown: editor.links.has(r.path) || (implicit && !editor.exclude.has(r.path)) };
-      })
-      .filter((r) => !q || /^[~/.]/.test(q) || `${r.repo} ${r.branch ?? ""} ${r.path}`.toLowerCase().includes(q))
-      .sort((a, b) => (b.shown - a.shown) || (b.auto - a.auto) || (b.linksHere - a.linksHere) || a.path.localeCompare(b.path));
-  }
-
-  toggle(r, cx) {
-    if (!r.shown) this.loadRowBase(r.path, cx);
-    const { links, exclude } = this.editor;
-    links.delete(r.path); exclude.delete(r.path);
-    if (r.shown && r.implicit) exclude.add(r.path);
-    if (!r.shown && !r.implicit) links.add(r.path);
-  }
-
-  check(on, t) {
-    return div().w(14).h(14).flex_none().rounded(3).border_1().border_color(on ? t.accent : t.dim).bg(on ? t.accent : t.background)
-      .flex().items_center().justify_center().text_size(10).text_color(t.solid_foreground).child(on ? "✓" : "");
+  worktreeRow(r, t) {
+    const editor = this.editor, row = editor.rowBases.get(r.path);
+    const unchecks = r.implicit ? "Unchecking hides it from this worktree (adds it to exclude)" : "Unchecking removes the manual link";
+    return v_flex().flex_none().rounded(7).hover((s) => s.bg(t.hover))
+      .child(h_flex().id(`link-${r.path}`).h(38).px(8).gap(8).items_center().cursor_pointer()
+        .tooltip(r.shown ? unchecks : r.excluded ? "Excluded from this worktree. Check to show it again" : "Check to show it in the panel")
+        .on_click((_e, cx) => { this.toggle(r, cx); cx.notify(); })
+        .child(this.check(r.shown, t))
+        .child(v_flex().flex_1().min_w(0)
+          .child(h_flex().gap(6).items_center().child(div().text_size(12).font_semibold().child(r.repo)).child(div().text_size(11).text_color(t.dim).truncate().child(r.branch ?? "")))
+          .child(div().text_size(10).text_color(t.dim).truncate().child(tilde(r.path, home()))))
+        .children(r.reasons.map((reason) => this.tag(REASONS[reason], reason === "link" ? t.accent : reason === "branch" ? t.ansi2 : t.ansi4)))
+        .when(r.excluded, (e) => e.child(this.tag("Excluded", t.ansi1))))
+      .when(r.shown && Boolean(row), (e) => e.child(h_flex().pl(30).pr(8).pb(6).gap(8).items_center()
+        .child(div().w(32).flex_none().text_size(11).text_color(t.dim).child("Base"))
+        .when(Boolean(row.error), (e) => e.child(div().flex_1().min_w(0).text_size(11).text_color(t.ansi1).child(row.error)))
+        .when(!row.error, (e) => e.child(this.baseField(`base-${r.path}`, row.state, r.path, t, 26, 11)))));
   }
 
   linksView(t) {
-    const editor = this.editor, ctx = this.ctx;
-    const tag = (text, color) => div().px(5).py(1).rounded(4).border_1().border_color(color).text_size(10).text_color(color).child(text);
+    const editor = this.editor, ctx = this.ctx, self = ctx.self;
+    const rows = this.candidates(), q = editor.query.toLowerCase();
+    const included = rows.filter((r) => r.shown);
+    const available = rows.filter((r) => !r.shown && (!q || /^[~/.]/.test(q) || `${r.repo} ${r.branch ?? ""} ${r.path}`.toLowerCase().includes(q)));
     const branch = ctx.branch || "detached HEAD";
-    const rows = this.candidates();
     return v_flex().flex_1().min_h(0)
-      .child(h_flex().id("links-discover").flex_none().px(12).py(8).gap(8).items_center().cursor_pointer().border_b(1).border_color(t.border)
-        .on_click((_e, cx) => { editor.discover = !editor.discover; cx.notify(); })
-        .child(this.check(editor.discover, t))
-        .child(v_flex().min_w(0)
-          .child(div().text_size(12).child("Show other repos' worktrees on the same branch"))
-          .child(div().text_size(11).text_color(t.dim).truncate().child(ctx.matching || !editor.discover ? branch : `${branch}: default branch, nothing matches`))))
-      .child(h_flex().flex_none().px(12).pt(8).gap(8).items_center()
-        .child(div().w(40).flex_none().text_size(12).child("Base"))
-        .child(this.baseField("base-own", editor.base, ctx.self.root, t, 30, 12)))
-      .child(div().flex_none().px(12).pt(2).text_size(10).text_color(t.dim).child("This worktree's base: any branch, tag or commit, for a branch stacked on another. Each checked worktree below has its own."))
-      .child(div().flex_none().mx(12).my(8).h(30).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
-        .child(Input.new(editor.filter).h_full().text_size(12).text_color(t.foreground)))
       .child(div().flex_1().min_h(0).relative()
-        .child(v_flex().id("links-list").absolute().inset_0().overflow_y_scroll().px(6).children(rows.map((r) =>
-          v_flex().flex_none().rounded(7).hover((s) => s.bg(t.hover))
-            .child(h_flex().id(`link-${r.path}`).h(40).px(8).gap(8).items_center().cursor_pointer()
-              .on_click((_e, cx) => { this.toggle(r, cx); cx.notify(); })
-              .child(this.check(r.shown, t))
+        .child(v_flex().id("links-list").absolute().inset_0().overflow_y_scroll().pb(8)
+          .child(h_flex().id("links-discover").flex_none().mx(6).mt(6).px(8).py(6).gap(8).items_center().rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => { editor.discover = !editor.discover; cx.notify(); })
+            .child(this.check(editor.discover, t))
+            .child(v_flex().min_w(0)
+              .child(div().text_size(12).child("Discover worktrees on the same branch"))
+              .child(div().text_size(11).text_color(t.dim).truncate().child(ctx.matching || !editor.discover ? `Current branch: ${branch}` : `Current branch: ${branch} (default or detached: nothing matches)`))))
+          .child(this.section(`Included worktrees (${included.length + 1})`, t))
+          .child(v_flex().flex_none().mx(6).px(8).py(6).gap(6).rounded(7)
+            .child(h_flex().gap(8).items_center()
+              .child(div().w(14).flex_none())
               .child(v_flex().flex_1().min_w(0)
-                .child(h_flex().gap(6).items_center().child(div().text_size(12).font_semibold().child(r.repo)).child(div().text_size(11).text_color(t.dim).truncate().child(r.branch ?? "")))
-                .child(div().text_size(10).text_color(t.dim).truncate().child(tilde(r.path))))
-              .when(r.auto, (e) => e.child(tag("same branch", t.ansi2)))
-              .when(Boolean(r.linksHere), (e) => e.child(tag("links here", t.ansi4))))
-            .when(r.shown && editor.rowBases.has(r.path), (e) => e.child(h_flex().pl(30).pr(8).pb(6).gap(8).items_center()
-              .child(div().w(32).flex_none().text_size(11).text_color(t.dim).child("base"))
-              .child(this.baseField(`base-${r.path}`, editor.rowBases.get(r.path).state, r.path, t, 26, 11))))
-        )).when(!rows.length, (e) => e.child(div().p(8).text_size(12).text_color(t.dim).child("No worktrees match. Paste a path and press Enter to link one from elsewhere."))))
+                .child(h_flex().gap(6).items_center().child(div().text_size(12).font_semibold().child(self.repo)).child(div().text_size(11).text_color(t.dim).truncate().child(branch)))
+                .child(div().text_size(10).text_color(t.dim).truncate().child(tilde(self.root, home()))))
+              .child(this.tag("Current", t.muted)))
+            .child(h_flex().pl(22).gap(8).items_center()
+              .child(div().w(32).flex_none().text_size(11).text_color(t.dim).child("Base"))
+              .child(this.baseField("base-own", editor.base, self.root, t, 26, 11))))
+          .child(v_flex().px(6).children(included.map((r) => this.worktreeRow(r, t))))
+          .child(div().flex_none().px(14).pt(2).text_size(10).text_color(t.dim).child("Base: any branch, tag or commit to compare against, for a branch stacked on another. Empty uses origin's default branch."))
+          .child(this.section("Available worktrees", t))
+          .child(div().flex_none().mx(12).mb(6).h(30).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
+            .child(Input.new(editor.filter).h_full().text_size(12).text_color(t.foreground)))
+          .child(v_flex().px(6).children(available.map((r) => this.worktreeRow(r, t))))
+          .when(!available.length, (e) => e.child(div().px(14).py(4).text_size(11).text_color(t.dim).child(q ? "No worktrees match. Paste a path and press Enter to link one from elsewhere." : "Every worktree in the sibling repos is included."))))
         .child(Scrollbar.vertical("links-list").absolute().inset_0()))
-      .child(div().flex_none().px(12).pt(6).text_size(10).text_color(t.dim).child("Checked worktrees show in the panel. Unchecking a \"same branch\" or \"links here\" row hides it for this worktree."))
+      .when(Boolean(editor.error), (e) => e.child(div().flex_none().px(12).py(6).text_size(11).text_color(t.ansi1).child(editor.error)))
       .child(h_flex().flex_none().p(8).gap(8).items_center().border_t(1).border_color(t.border)
-        .child(div().flex_1().min_w(0).text_size(10).text_color(t.dim).truncate().child(tilde(editor.file)))
+        .child(div().flex_1().min_w(0).text_size(10).text_color(t.dim).truncate().child(`Saved per worktree in ${CONFIG_FILE}, in its git dir`))
         .child(this.button("links-cancel", "Cancel", t, (cx) => { this.closeEditor(); this.note = null; cx.notify(); }))
-        .child(this.button("links-save", "Save", t, (cx) => this.saveLinks(cx), true)));
+        .child(this.button("links-save", editor.saving ? "Saving…" : "Save", t, (cx) => this.saveLinks(cx), true)));
   }
 
   gutter(size) { return Math.ceil(this.gutterChars * charWidth(size)) + 2; }
@@ -483,6 +446,7 @@ export default class BranchChanges extends View {
   diffRow({ kind, number, text }, t, size) {
     const height = rowHeight(size);
     if (kind === "@") return div().w_full().px(12).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);
+    if (kind === "") return div().w_full().px(12).h(height).flex_none().truncate().text_color(t.dim).child(text);
     return h_flex().w_full().h(height).flex_none().gap(10).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
       .child(div().w(this.gutter(size)).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
       .child(div().flex_1().min_w(0).truncate().child(text));
@@ -494,8 +458,13 @@ export default class BranchChanges extends View {
       .on_click((_e, cx) => onClick(cx)).child(label);
   }
 
+  link(id, label, t, onClick, active = false) {
+    return div().id(id).h(22).px(8).flex().items_center().rounded(5).cursor_pointer().text_size(11)
+      .bg(active ? t.selected : t.background).text_color(active ? t.foreground : t.dim).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => onClick(cx)).child(label);
+  }
+
   diffArea(t, size) {
-    if (this.editor) return this.linksView(t);
     return div().flex_1().min_h(0).relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
       .child(div().id("changes-diff-x").size_full().overflow_x_scrollbar()
         .child(div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + this.gutter(size) + 20)).h_full().child(v_virtual_list("changes-diff", this.rows.length, rowHeight(size), (i) => String(i),
@@ -504,30 +473,86 @@ export default class BranchChanges extends View {
       .when(!this.open && this.files.length > 0, (e) => e.child(div().absolute().top(6).px(12).text_size(11).text_color(t.dim).child("Select a file to view its changes")));
   }
 
+  // The second line of a group: what it is compared against, quiet unless something is off.
+  baseLine(g, t) {
+    if (g.error) return div().text_size(10).text_color(t.ansi1).truncate().child(g.error);
+    if (!g.range) return null;
+    const b = g.base, uncommitted = this.mode_ === "uncommitted";
+    const tip = [b.commit && !uncommitted ? `Merge base ${b.commit.slice(0, 12)}` : null, b.configured && !uncommitted ? `Set in ${CONFIG_FILE}` : null, b.fallback ? `Fallback: ${b.fallback}` : null].filter(Boolean).join(" · ");
+    const text = uncommitted ? "vs HEAD (uncommitted only)" : `vs ${b.ref}${b.configured ? " (configured)" : ""}${b.fallback ? " (fallback)" : ""}`;
+    return v_flex().min_w(0)
+      .child(div().text_size(10).text_color(t.dim).truncate().when(Boolean(tip), (e) => e.tooltip(tip)).child(text))
+      .when(Boolean(b.warning), (e) => e.child(div().text_size(10).text_color(t.blocked).truncate().child(b.warning)));
+  }
+
+  groupView(g, t) {
+    const open = !this.collapsed.has(g.root), multi = this.groups.length > 1;
+    const color = (s) => s === "A" ? t.ansi2 : s === "D" || s === "U" ? t.ansi1 : t.blocked;
+    return v_flex().flex_none()
+      .when(multi, (e) => e.child(h_flex().id(`group-${g.root}`).flex_none().px(8).py(4).gap(8).items_start().rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
+        .tooltip(tilde(g.root, home()))
+        .on_click((_e, cx) => { if (open) this.collapsed.add(g.root); else this.collapsed.delete(g.root); cx.notify(); })
+        .child(div().w(12).flex_none().text_size(10).text_color(t.dim).pt(2).child(open ? "▾" : "▸"))
+        .child(v_flex().flex_1().min_w(0)
+          .child(h_flex().gap(6).items_center().min_w(0)
+            .child(div().flex_none().text_size(12).font_semibold().child(g.label))
+            .child(div().min_w(0).text_size(11).text_color(t.dim).truncate().child(g.base?.branch || (g.error ? "" : "detached HEAD"))))
+          .child(this.baseLine(g, t) ?? div()))
+        .child(div().flex_none().text_size(10).text_color(t.dim).pt(2).child(g.error ? "" : plural(g.total, "file")))
+        .when(g.add > 0, (e) => e.child(div().flex_none().pt(2).text_size(10).text_color(t.ansi2).child(`+${g.add}`)))
+        .when(g.del > 0, (e) => e.child(div().flex_none().pt(2).text_size(10).text_color(t.ansi1).child(`−${g.del}`)))))
+      .when(!multi, (e) => e.child(h_flex().px(8).pb(2).gap(6).child(this.baseLine(g, t) ?? div())))
+      .when(open, (e) => e
+        .children(g.files.map((f) => {
+          const id = fileKey(g.root, f.path), slash = f.path.lastIndexOf("/");
+          return h_flex().id(`change-${id}`).h(26).flex_none().pl(multi ? 28 : 8).pr(8).gap(8).items_center().rounded(7).cursor_pointer()
+            .when(this.open === id, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover)).tooltip(f.path).on_click((_e, cx) => this.pick(id, cx))
+            .child(div().w(12).flex_none().text_size(11).text_color(color(f.status)).child(f.status))
+            .child(h_flex().flex_1().min_w(0).child(div().min_w(0).text_color(t.dim).truncate().child(slash >= 0 ? f.path.slice(0, slash + 1) : "")).child(div().flex_none().max_w(260).truncate().child(f.path.slice(slash + 1))))
+            .when(f.add > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${f.add}`)))
+            .when(f.del > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${f.del}`)));
+        }))
+        .when(!g.error && g.total === 0, (e) => e.child(div().pl(multi ? 28 : 8).py(2).text_size(11).text_color(t.dim).child("No changes")))
+        .when(g.total > g.files.length, (e) => e.child(div().pl(multi ? 28 : 8).py(2).text_size(11).text_color(t.blocked).child(`${plural(g.total - g.files.length, "more file")} not listed`))));
+  }
+
+  listHeight() {
+    const multi = this.groups.length > 1;
+    return this.groups.reduce((h, g) => h + (multi ? 44 : 20) + (this.collapsed.has(g.root) ? 0 : Math.max(g.files.length, 1) * 26), 16);
+  }
+
   render(cx) {
     if (key() !== this.ctx?.key) this.refresh(cx);
-    const t = theme(), size = settings().font_size, add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
+    const t = theme(), size = settings().font_size, files = this.files;
+    const add = this.groups.reduce((n, g) => n + g.add, 0), del = this.groups.reduce((n, g) => n + g.del, 0);
+    const total = this.groups.reduce((n, g) => n + g.total, 0);
     const loading = this.ctx?.loading, canEdit = Boolean(this.ctx?.self && !this.ctx.on && !this.editor);
-    const tag = (text) => div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(text);
+    const failed = this.groups.filter((g) => g.error).length;
+    const meta = (text, color = t.muted) => div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(color).child(text);
     return v_flex().id("changes").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
-        .child(div().font_semibold().child("Linked changes"))
-        .child(tag(`${this.files.length} files`))
-        .when(this.roots.length > 1, (e) => e.child(tag(`${this.roots.length} repos`)))
-        .when(Boolean(this.baseName), (e) => e.child(tag(`vs ${this.baseName}`)))
-        .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`))
+        .child(div().font_semibold().child(this.editor ? "Edit Links" : "Linked Changes"))
+        .when(!this.editor, (e) => e
+          .child(meta(plural(total, "file")))
+          .when(this.groups.length > 1, (e) => e.child(meta(plural(this.groups.length, "worktree"))))
+          .when(failed > 0, (e) => e.child(meta(`${failed} failed`, t.ansi1)))
+          .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`)))
+        .when(Boolean(this.editor), (e) => e.child(div().flex_1()))
         .when(canEdit, (e) => e.child(this.button("links-edit", "Edit links", t, (cx) => this.editLinks(cx)))))
-      .when(!this.editor, (el) => el.child(div().flex_1().min_h(44).max_h(this.files.length * 28 + 12).relative().border_b(1).border_color(t.border)
-        .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(6).children(this.files.map((f) => {
-        const parts = f.id.split("/"), name = parts.pop();
-        return h_flex().id(`change-${f.id}`).h(28).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer().when(this.open === f.id, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pick(f.id, cx))
-          .child(div().w(14).text_size(11).text_color(f.status === "A" ? t.ansi2 : f.status === "D" ? t.ansi1 : f.status === "U" ? t.ansi1 : t.blocked).child(f.status))
-          .child(h_flex().flex_1().min_w(0).child(div().text_color(t.dim).truncate().child(parts.length ? parts.join("/") + "/" : "")).child(div().max_w(260).min_w(0).truncate().child(name)))
-          .when(f.add > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${f.add}`))).when(f.del > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`−${f.del}`)));
-      })).when(!this.files.length, (e) => e.child(div().p(8).text_color(t.dim).child(this.error || (loading ? "Loading changes…" : this.roots.length ? "No changes since the base branch" : "No folder")))))
-        .child(Scrollbar.vertical("changes-list").absolute().inset_0())))
-      .when(this.limited, el => el.child(div().px(12).py(4).text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files")))
-      .child(this.diffArea(t, size))
-      .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(11).text_color(t.ansi1).child(this.note)));
+      .when(Boolean(this.editor), (el) => el.child(this.linksView(t)))
+      .when(!this.editor, (el) => el
+        .child(h_flex().flex_none().px(8).py(5).gap(2).items_center().border_b(1).border_color(t.border)
+          .children(MODES.map((m) => this.link(`mode-${m}`, MODE_LABELS[m], t, (cx) => this.setMode(m, cx), this.mode === m)))
+          .child(div().flex_1())
+          .when(files.length > 0, (e) => e
+            .child(this.link("copy-files", "Copy paths", t, (cx) => this.copyFiles(cx)))
+            .child(this.link("copy-diff", "Copy diff", t, (cx) => this.copyDiff(cx)))))
+        .child(div().flex_1().min_h(44).max_h(this.listHeight()).relative().border_b(1).border_color(t.border)
+          .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(6).gap(2).children(this.groups.map((g) => this.groupView(g, t)))
+            .when(!this.groups.length, (e) => e.child(div().p(8).text_color(this.error ? t.ansi1 : t.dim).child(this.error || (loading ? "Loading changes…" : "No folder")))))
+          .child(Scrollbar.vertical("changes-list").absolute().inset_0()))
+        .when(this.limited > 0, (el) => el.child(div().px(12).py(4).text_size(11).text_color(t.blocked).child(`Showing the first ${MAX_FILES.toLocaleString("en-US")} files; ${plural(this.limited, "file")} not listed`)))
+        .child(this.diffArea(t, size)))
+      .when(Boolean(this.note), (e) => e.child(div().px(10).py(6).text_size(11).text_color(t.dim).child(this.note)));
   }
 }
