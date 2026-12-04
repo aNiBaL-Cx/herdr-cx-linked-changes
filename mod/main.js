@@ -3,9 +3,9 @@ import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup } f
 import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, home } from "herdr";
 
 // Everything a branch changed since it left its base, in this repo and in the worktrees it is
-// linked to: other repos' worktrees on the same branch, and the paths in branch-changes.json.
+// linked to: other repos' worktrees on the same branch, and the paths in linked-changes.json.
 
-const LINKS_FILE = "branch-changes.json";
+const LINKS_FILE = "linked-changes.json";
 const SIBLINGS_TTL = 60000;
 
 function location() {
@@ -511,7 +511,7 @@ export default class BranchChanges extends View {
     const tag = (text) => div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(text);
     return v_flex().id("changes").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
-        .child(div().font_semibold().child("Branch changes"))
+        .child(div().font_semibold().child("Linked changes"))
         .child(tag(`${this.files.length} files`))
         .when(this.roots.length > 1, (e) => e.child(tag(`${this.roots.length} repos`)))
         .when(Boolean(this.baseName), (e) => e.child(tag(`vs ${this.baseName}`)))

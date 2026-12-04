@@ -4,17 +4,17 @@ set -e
 repo=$(cd "$(dirname "$0")" && pwd)
 app="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 mkdir -p "$app/mods"
-ln -sfn "$repo/mod" "$app/mods/branch-changes"
-echo "linked $app/mods/branch-changes"
+ln -sfn "$repo/mod" "$app/mods/linked-changes"
+echo "linked $app/mods/linked-changes"
 
 # Any layout already using the mod is kept. Otherwise clone Herdr's main layout and
 # point its Changes panel here; the clone becomes the shown layout.
-if grep -lq '"mod": "branch-changes"' "$app"/layouts/*.json 2>/dev/null; then
-  echo "a layout already uses branch-changes"
+if grep -lq '"mod": "linked-changes"' "$app"/layouts/*.json 2>/dev/null; then
+  echo "a layout already uses linked-changes"
 else
-  herdr-app do layout.clone '{"name":"main","as":"branch-changes"}' >/dev/null
-  sed -i.bak 's/"mod": "changes"/"mod": "branch-changes"/' "$app/layouts/branch-changes.json"
-  rm -f "$app/layouts/branch-changes.json.bak"
-  echo "layout branch-changes created and shown"
+  herdr-app do layout.clone '{"name":"main","as":"linked-changes"}' >/dev/null
+  sed -i.bak 's/"mod": "changes"/"mod": "linked-changes"/' "$app/layouts/linked-changes.json"
+  rm -f "$app/layouts/linked-changes.json.bak"
+  echo "layout linked-changes created and shown"
 fi
-herdr-app check "$app/mods/branch-changes"
+herdr-app check "$app/mods/linked-changes"
