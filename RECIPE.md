@@ -1,0 +1,61 @@
+# CX Linked Changes
+
+A Changes panel for the side panel column that shows everything a feature changed, across every repository and worktree it spans: commits, uncommitted edits and untracked files, grouped per worktree, each compared against its own base. Review the feature, not just the repository.
+
+![CX Linked Changes](preview.png)
+
+## What you see
+
+- **The panel**, in the side panel column in place of Herdr's Changes, as a card: 10px radius, 1px `border`, `background`.
+  - A 42px header: "Linked Changes" semibold, bordered tags for the file count, the worktree count (when more than one) and "N failed" in `ansi1` when a scan failed, then the totals (`+N` in `ansi2`, `−N` in `ansi1`) and two buttons, "Repositories" and "Edit links".
+  - A toolbar: three text buttons "All", "Committed", "Uncommitted", the current one on `selected`; at the right "Copy paths" and "Copy diff".
+  - The file list, one group per worktree. With more than one worktree, each group has a header row: ▾ or ▸, the repository name semibold (`repo · folder` when two worktrees of one repository show), the branch (`dim`), the file count and the group's totals; under the name a 10px line saying what it is compared against: `vs origin/main`, `vs origin/feat/x (configured)`, `vs origin/master (fallback)`, `vs HEAD (uncommitted only)`. A warning line in `blocked` when only `HEAD` is available or the repository has no commits; the error in `ansi1` when the base is invalid or the scan failed. Hovering the line shows the merge-base commit; hovering the header shows the worktree path.
+  - File rows, 26px, indented under their group: the status letter (A `ansi2`, D and U `ansi1`, M `blocked`), the folder in `dim` and the file name, the row's `+`/`−` counts; the full path on hover. "No changes" under an empty group, "N more files not listed" when the 1,000-file limit cuts it.
+  - The diff of the selected file below, in the terminal font: hunk headers on `raised`, added and removed lines tinted `ansi2` and `ansi1` at low opacity, a line-number gutter. A dim last line when the diff is cut at 1,500 lines.
+  - A note line at the bottom for copy results and errors.
+- **Edit Links**, replacing the list and diff:
+  - "Discover worktrees on the same branch" with a checkbox and "Current branch: …" below.
+  - "INCLUDED WORKTREES (n)": the current worktree tagged "Current", then each included worktree with a checkbox, repository, branch, path and tags for why it shows ("Same branch" `ansi2`, "Manual link" `accent`, "Back-link" `ansi4`). Every included row has a "Base" field; typing in it opens a popup of that repository's branches and tags, most recent first, top 8.
+  - "AVAILABLE WORKTREES": "Discovering worktrees in X of Y repositories." with a "Change" link, a filter field ("Filter, or paste a worktree path and press Enter"), and the other worktrees, "Excluded" in `ansi1` on hidden ones.
+  - A footer: where it saves, "Cancel", and "Save" on `solid`. Errors in `ansi1` above it.
+- **Repository Scope**, replacing the list and diff: the parent folder and "N of M enabled", a line on what the scope does, "Select all", "Deselect all" and (once a scope is saved) "Discover all repositories", a filter field, one checkbox row per repository ("Missing" in `blocked` for saved ones that are gone), and the same footer.
+
+## How it behaves
+
+- It follows the focused terminal's folder (`panes()[i].cwd`, else the space folder). The current worktree is always shown, plus:
+  - worktrees of the other repositories in the folder holding the current repository's main checkout (`dirname` of `git rev-parse --git-common-dir`) that are on the same branch, unless that branch is `main`, `master` or `origin/HEAD`'s, or `HEAD` is detached;
+  - paths in the current worktree's `links`;
+  - worktrees whose own config links back to the current one;
+  - minus the current worktree's `exclude`.
+- Per-worktree config is `linked-changes.json` in that worktree's git dir (`git rev-parse --git-dir`): `{ base, discover, links, exclude }`. It is never tracked and disappears with the worktree.
+- Each worktree's base: the merge base with its configured `base`, else with `origin/HEAD`, then `origin/master`, `origin/main`; else `HEAD` with a warning. A repository without commits compares against git's empty tree. A configured base that doesn't exist, or shares no history, is an error for that group, never a silent fallback.
+- Modes: All is merge base to working tree with untracked files; Committed is merge base to `HEAD`; Uncommitted is `HEAD` to working tree with untracked files. The mode applies to every group, the totals and the open diff, and stays across refreshes and terminal switches.
+- Files come from `git diff <from> [<to>] --name-status -z --no-renames` and `--numstat -z`, plus `git ls-files --others --exclude-standard -z`. Every git read passes `--no-optional-locks -c core.fsmonitor=false -c diff.autoRefreshIndex=false`, so it writes nothing under `.git`. Without the index refresh git lists touched-but-unchanged files as M; entries numstat leaves out are dropped.
+- Refresh: `watchFolder` on every shown worktree marks the panel dirty; it rescans at most every 3x the last scan time (2 s minimum), and polls every 15 s or 5x the scan time. Not while the window is inactive. Each refresh is numbered so a slower earlier one never lands over a newer one. Sibling discovery is cached 60 s and dropped after saving links or the scope.
+- The selected file, collapsed groups and the mode survive refreshes. A selected file that disappears closes its diff; otherwise the first file opens.
+- Edit links: checking a row adds a manual link unless it is shown anyway; unchecking a same-branch or back-link row adds it to `exclude`, unchecking a manual link removes it. Enter on a path starting with `~`, `/` or `.` links it. Save checks every changed base with `git rev-parse --verify --quiet <ref>^{commit}` in its own worktree and re-reads every file first; any failure saves nothing. Then it writes other worktrees' files (keeping their other keys), then the current one, each with `writeTextFile(path, text, expected)` so a file changed since the editor opened is refused. Invalid JSON is reported and never overwritten. Cancel drops everything.
+- Repository scope: per parent folder in `<appHome>/data/linked-changes/scopes.json`, `{ version: 1, scopes: { "<folder>": { repositories: [...] } } }`. No entry means every repository; an empty list means none. Repositories out of scope get no `git worktree list` and no config reads; manual links, the current worktree, excludes and `discover: false` are unaffected. Repositories are folders in the parent with a `.git`, skipping linked worktrees (a `.git` file pointing into `/worktrees/`).
+- Copy paths writes every group's header (repository, path, branch, mode, base) and its files to the clipboard (`cx.write_to_clipboard`). Copy diff adds each group's `git diff` and the untracked files' text, cut at 1 MiB with a line saying so.
+- On a remote machine (`focused().terminal` addressed `machine/t1`, or a space on another machine) it polls instead of watching, ignores the scope, and hides both editors.
+
+## Built from
+
+- **Mod** `mod/` (installed as `mods/linked-changes/`): `main.js` is the view; `git.js` holds all git and config logic with no Herdr imports, so `test/git.test.mjs` runs it under Node against throwaway repositories (`node --test test/*.test.mjs`). `mod.json` is `{ "place": "none" }`.
+- **Layout**: any layout whose Changes block has `"content": { "mod": "linked-changes" }`. `install.sh` clones Herdr's `main` as `linked-changes` and swaps the mod in when no layout uses it yet.
+- **herdr**: `spaces`, `panes`, `focused`, `exec`, `readTextFile`, `writeTextFile` (with `expected`), `watchFolder`, `theme`, `settings`, `window`, `home`, `appHome`.
+- **gpui-kit / gpui-base**: `View`, `div`, `v_flex`, `h_flex`, `Scrollbar`, `v_virtual_list` (the diff), `InputState` / `Input`, `Popup` (the ref suggestions), `tooltip`.
+- **Programs**: `git` (`rev-parse`, `worktree list`, `branch`, `symbolic-ref`, `merge-base`, `diff`, `ls-files`, `for-each-ref`), `sh` (listing the parent folder), `mkdir` (the scope file's folder).
+
+## Watch out
+
+- Herdr's hot reload doesn't follow a symlinked mod folder: switch layouts and back (`herdr-app do layout.switch`) to load a change.
+- Herdr never updates a cloned layout; after a Herdr update to `main`, clone it again.
+- The ref popup is mouse-only, and options are picked on mouse-down, before the field's blur closes it.
+- Renames show as a deletion and an addition (`--no-renames`).
+- Saving across worktrees is one file at a time, not atomic; the error names files already written.
+- A repository whose main checkout lives outside the parent folder isn't discovered, even if a worktree of it sits inside.
+
+## Done when
+
+- `herdr-app check ~/.config/herdr-app/mods/linked-changes` passes and `herdr-app status` shows no errors after a layout switch.
+- `node --test test/*.test.mjs` passes.
