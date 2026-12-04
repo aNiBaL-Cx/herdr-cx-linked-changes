@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collect, scan, resolveBase, fileDiff, readConfig, gitDirOf, save, repositories, readScopes, scopeOf, saveScope, CONFIG_FILE } from "../mod/git.js";
+import { collect, scan, resolveBase, fileDiff, readConfig, gitDirOf, save, repositories, readScopes, scopeOf, saveScope, CONFIG_FILE, splitArgs, joinArgs, expand, checkAction, readActions, saveActions, fetchBase, reviewContext, scopeLine, diffCommand, hasCommand } from "../mod/git.js";
 
 const home = realpathSync(tmpdir());
 const io = {
@@ -413,5 +413,160 @@ test("scope file: per parent folder, empty differs from none, missing repos kept
     await assert.rejects(readScopes(io, file), /not valid JSON/);
     await assert.rejects(saveScope(writer, file, "{ nope", "/p", []), /not valid JSON/);
     assert.equal(readFileSync(file, "utf8"), "{ nope");
+  } finally { w.done(); }
+});
+
+// ---- Review actions
+
+// Runs a review argv the way the new terminal would, in the worktree, pager off.
+const launch = (argv, cwd) => spawnSync(argv[0], argv.slice(1), { cwd, encoding: "utf8", env: { ...env, GIT_PAGER: "cat" } });
+
+test("arguments: split, join back, expand placeholders safely", () => {
+  assert.deepEqual(splitArgs(`review {{merge_base}}  --agent "claude code" 'it''s' ""`), ["review", "{{merge_base}}", "--agent", "claude code", "its", ""]);
+  assert.throws(() => splitArgs(`a "b`), /Unclosed/);
+  for (const args of [["a b", "it's", `say "hi"`, `both ' and "`, "", "$(id)", "x;y"], []]) assert.deepEqual(splitArgs(joinArgs(args)), args);
+
+  const values = { repo: "api", worktree: "/tmp/my wt", branch: "feat/$(id);x", base: "origin/main", merge_base: "{{worktree}}", mode: "all" };
+  // One argument stays one argument, and a value holding a placeholder is not expanded again.
+  assert.deepEqual(expand(["--cwd={{worktree}}", "{{branch}}", "{{merge_base}}", "plain"], values), ["--cwd=/tmp/my wt", "feat/$(id);x", "{{worktree}}", "plain"]);
+  assert.throws(() => expand(["{{nope}}"], values), /Unknown placeholder/);
+  assert.throws(() => expand(["{{branch}}"], { ...values, branch: "" }), /no value/);
+});
+
+test("actions file: persists, keeps order, refuses bad entries and stale writes", async () => {
+  const w = workspace();
+  try {
+    const file = join(w.dir, "review-actions.json");
+    let s = await readActions(io, file);
+    assert.deepEqual(s.actions, []);
+    const critique = { name: "Critique", command: "critique", args: ["{{merge_base}}"], fetch: false, modes: ["all"] };
+    const ai = { name: "Critique with Claude", command: "/opt/bin/critique", args: ["review", "{{merge_base}}", "--agent", "claude"], fetch: true, modes: [] };
+    await saveActions(writer, file, s.text, [critique, ai]);
+    s = await readActions(io, file);
+    assert.deepEqual(s.actions, [critique, ai]);
+    await saveActions(writer, file, s.text, [ai, critique]);
+    s = await readActions(io, file);
+    assert.deepEqual(s.actions.map((a) => a.name), ["Critique with Claude", "Critique"]);
+
+    await assert.rejects(saveActions(writer, file, "stale", []), /changed since the editor opened/);
+    for (const [bad, why] of [
+      [{ ...critique, name: " " }, /no name/],
+      [{ ...critique, command: "" }, /no executable/],
+      [{ ...critique, command: "./scripts/review.sh" }, /not a path inside the worktree/],
+      [{ ...critique, command: "bin/review" }, /not a path inside the worktree/],
+      [{ ...critique, args: "review {{base}}" }, /list of strings/],
+      [{ ...critique, args: ["{{sha}}"] }, /Unknown placeholder/],
+      [{ ...critique, modes: ["staged"] }, /modes/],
+    ]) await assert.rejects(saveActions(writer, file, s.text, [bad]), why);
+    assert.deepEqual((await readActions(io, file)).actions, [ai, critique]);
+
+    writeFileSync(file, JSON.stringify({ actions: [{ name: "x", command: "./x", args: [] }] }));
+    await assert.rejects(readActions(io, file), /not a path inside the worktree/);
+    writeFileSync(file, "{ nope");
+    await assert.rejects(readActions(io, file), /not valid JSON/);
+    await assert.rejects(saveActions(writer, file, "{ nope", []), /not valid JSON/);
+    assert.equal(readFileSync(file, "utf8"), "{ nope");
+  } finally { w.done(); }
+});
+
+test("built-in diff shows what each mode shows, in a worktree whose path has spaces", async () => {
+  const w = workspace();
+  try {
+    const api = w.repo("api");
+    const a = join(api, ".worktrees", "my feature");
+    sh(api, "worktree", "add", "-q", "-b", "feat/x", a);
+    write(join(a, "committed.txt"), "c\n");
+    sh(a, "add", "."); sh(a, "commit", "-qm", "c");
+    write(join(a, "staged.txt"), "s\n"); sh(a, "add", "staged.txt");
+    write(join(a, "README"), "one\nedited\n");
+    write(join(a, "new file $(touch pwned).txt"), "u\n");
+
+    const shown = async (mode) => {
+      const c = await reviewContext(io, a, mode);
+      const out = launch(diffCommand(c), a);
+      assert.equal(out.status, 0, out.stderr);
+      assert.ok(out.stdout.startsWith(scopeLine(c)), out.stdout);
+      const files = [...out.stdout.replace(/\x1b\[[0-9;]*m/g, "").matchAll(/^\+\+\+ b\/(.+?)\t?$/gm)].map((m) => m[1]).sort();
+      // The review lists the files the panel lists.
+      assert.deepEqual(files, (await scan(io, a, mode)).files.map((f) => f.path).sort());
+      return files;
+    };
+    assert.deepEqual(await shown("all"), ["README", "committed.txt", "new file $(touch pwned).txt", "staged.txt"]);
+    assert.deepEqual(await shown("committed"), ["committed.txt"]);
+    assert.deepEqual(await shown("uncommitted"), ["README", "new file $(touch pwned).txt", "staged.txt"]);
+    assert.deepEqual(spawnSync("ls", [a], { encoding: "utf8" }).stdout.includes("pwned\n"), false);
+
+    const c = await reviewContext(io, a, "all");
+    assert.deepEqual({ repo: c.repo, worktree: c.worktree, branch: c.branch, base: c.base, mode: c.mode }, { repo: "api", worktree: a, branch: "feat/x", base: "origin/main", mode: "all" });
+    assert.equal(c.merge_base, sh(a, "merge-base", "origin/main", "HEAD"));
+    assert.match(scopeLine(c), /api · feat\/x · all: merge base \w{10} \(origin\/main\) → working tree, untracked files included/);
+    assert.match(scopeLine(await reviewContext(io, a, "committed")), /→ HEAD$/);
+  } finally { w.done(); }
+});
+
+test("review context: each worktree's own base; invalid base, missing worktree and no commits are errors", async () => {
+  const w = workspace();
+  try {
+    const api = w.repo("api"), web = w.repo("web");
+    const a = w.worktree(api, "a", "feat/x"), b = w.worktree(web, "b", "feat/x");
+    sh(b, "branch", "stack"); write(join(b, "f"), "1\n"); sh(b, "add", "."); sh(b, "commit", "-qm", "f");
+    await config(b, { base: "stack" });
+    assert.equal((await reviewContext(io, a, "all")).base, "origin/main");
+    const cb = await reviewContext(io, b, "all");
+    assert.equal(cb.base, "stack");
+    assert.equal(cb.merge_base, sh(b, "rev-parse", "stack"));
+
+    await config(a, { base: "origin/nope" });
+    await assert.rejects(reviewContext(io, a, "all"), /not a branch, tag or commit/);
+    await assert.rejects(reviewContext(io, join(w.dir, "gone"), "all"), /Worktree not found/);
+
+    const empty = join(w.dir, "code", "empty");
+    mkdirSync(empty); sh(empty, "init", "-q", "-b", "main");
+    write(join(empty, "first.txt"), "1\n");
+    await assert.rejects(reviewContext(io, empty, "committed"), /nothing committed to review/);
+    const ce = await reviewContext(io, empty, "all");
+    assert.match(scopeLine(ce), /No commits yet/);
+    assert.match(launch(diffCommand(ce), empty).stdout, /first\.txt/);
+  } finally { w.done(); }
+});
+
+test("fetch: only on request, any remote name, merge base recalculated, failures reported", async () => {
+  const w = workspace();
+  try {
+    const api = w.repo("api");
+    sh(api, "remote", "rename", "origin", "upstream");
+    const a = w.worktree(api, "a", "feat/x");
+    await config(a, { base: "upstream/main" });
+    const before = (await reviewContext(io, a, "all")).merge_base;
+
+    // The remote moves on, and the branch is rebuilt on top of it.
+    const seed = join(w.dir, "seed", "api");
+    write(join(seed, "more"), "2\n"); sh(seed, "add", "."); sh(seed, "commit", "-qm", "more"); sh(seed, "push", "-q", "origin", "main");
+    const tip = sh(seed, "rev-parse", "HEAD");
+    sh(a, "pull", "-q", "--no-rebase", join(w.dir, "remotes", "api.git"), "main");
+
+    assert.equal((await reviewContext(io, a, "all")).merge_base, before);
+    assert.equal((await reviewContext(io, a, "all", { fetch: true })).merge_base, tip);
+
+    await config(a, { base: "upstream/gone" });
+    await assert.rejects(reviewContext(io, a, "all", { fetch: true }), /Fetching upstream\/gone failed/);
+    await config(a, { base: "main" });
+    await assert.rejects(reviewContext(io, a, "all", { fetch: true }), /not a branch of a remote/);
+    sh(a, "remote", "set-url", "upstream", join(w.dir, "nowhere.git"));
+    await config(a, { base: "upstream/main" });
+    await assert.rejects(reviewContext(io, a, "all", { fetch: true }), /Fetching upstream\/main failed/);
+    await assert.rejects(fetchBase(io, a, "HEAD"), /not a branch of a remote/);
+  } finally { w.done(); }
+});
+
+test("missing executables are detected; nothing else decides", async () => {
+  const w = workspace();
+  try {
+    const api = w.repo("api");
+    assert.equal(await hasCommand(io, "git", api), true);
+    assert.equal(await hasCommand(io, "/bin/sh", api), true);
+    assert.equal(await hasCommand(io, "linked-changes-no-such-program", api), false);
+    assert.equal(await hasCommand(io, "/no/such/program", api), false);
+    assert.equal(checkAction({ name: "n", command: "~/bin/x", args: [] }).command, "~/bin/x");
   } finally { w.done(); }
 });

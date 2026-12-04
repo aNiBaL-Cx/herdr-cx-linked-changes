@@ -29,7 +29,7 @@ All  Committed  Uncommitted        Copy paths  Copy diff
   …
 ```
 
-It is read-only: no commits, staging, pushes or branch switches.
+It never commits, stages, pushes, switches branches or fixes code. The only thing it can change in a repository is a remote-tracking branch, when a review action you set to fetch runs.
 
 ## Features
 
@@ -40,6 +40,7 @@ It is read-only: no commits, staging, pushes or branch switches.
 - An independent comparison base for every worktree, for branches stacked on another branch.
 - Visible bases: fallbacks and missing bases are flagged, never hidden.
 - Copy the changed paths, or the whole feature diff for a coding agent to review.
+- A **Review** menu on every worktree: a built-in Git diff, or a command you configured, in a new terminal tab.
 
 ## Install
 
@@ -148,6 +149,100 @@ Each group shows what it is compared against, quietly when all is well:
 
 A repository with no commits compares against the empty tree.
 
+## Review
+
+Every worktree group has a **Review** menu. It starts a review of that worktree in a **new tab of the current space**, with the worktree as the working directory. It never types into, replaces or interrupts a terminal that already exists, and nothing starts until you pick an item.
+
+| Item | What it does |
+|---|---|
+| Git diff | Built in. Opens the diff of the active mode in git's own pager. |
+| Git diff · fetch base first | The same, after fetching the worktree's base. |
+| Your actions | Commands you configured. The command and worktree are shown first; **Run** starts it. |
+| Configure review actions… | Opens the editor. |
+
+### Built-in Git diff
+
+It needs only `git` and `sh`, and it reviews what the panel shows:
+
+| Mode | Diff | Untracked files |
+|---|---|---|
+| All | merge base → working tree (staged and unstaged) | shown as added |
+| Committed | merge base → `HEAD` | no |
+| Uncommitted | `HEAD` → working tree (staged and unstaged) | shown as added |
+
+The first line of the output states the scope: repository, branch, mode, merge base and base. The bases are worked out again when you click, so the review matches the worktree as it is then. If a git command fails midway, the output says `THIS REVIEW IS INCOMPLETE`.
+
+A review does not start, and the panel says why, when the worktree is gone, the configured base does not exist or shares no history, or the mode is Committed in a repository with no commits.
+
+### Custom actions
+
+**Configure review actions…** edits a list you can add to, reorder and remove from. Each action has:
+
+| Field | Meaning |
+|---|---|
+| Name | Shown in the menu. |
+| Executable | A program name found on `PATH`, or an absolute (or `~/`) path. |
+| Arguments | One field, split on spaces; quote an argument that holds spaces. |
+| Fetch base first | Fetch the worktree's base before starting (see below). |
+| Reproduces | The modes whose comparison this command reproduces. |
+
+Placeholders in arguments are filled for the chosen worktree when the review starts:
+
+| Placeholder | Value |
+|---|---|
+| `{{repo}}` | Repository name (`api`) |
+| `{{worktree}}` | Absolute path of the worktree |
+| `{{branch}}` | Current branch |
+| `{{base}}` | The base the worktree is compared against (`origin/main`, or its configured `base`) |
+| `{{merge_base}}` | Commit where the branch left that base |
+| `{{mode}}` | `all`, `committed` or `uncommitted` |
+
+The executable and the arguments are passed as a list, never as a shell line. A value with spaces, quotes, `$(…)` or `;` stays one argument and is never evaluated. An unknown placeholder, or one with no value (`{{branch}}` on a detached `HEAD`), stops the review with an error.
+
+**Scope.** The panel cannot know what your command compares. Mark under **Reproduces** the modes it matches: the action then runs only in those modes. With none marked it runs in any mode, and the confirmation warns that its scope may differ from the panel's.
+
+**Missing program.** If the executable is not found, the panel says so and runs nothing. It never installs anything. Herdr checks with its own environment; when your interactive shell has a longer `PATH`, give the absolute path.
+
+Actions are stored in Herdr's data folder, outside every repository:
+
+```json
+// ~/.config/herdr-app/data/linked-changes/review-actions.json
+{
+  "version": 1,
+  "actions": [
+    { "name": "Committed in my-diff-tool", "command": "my-diff-tool", "args": ["{{merge_base}}", "HEAD"], "fetch": false, "modes": ["committed"] },
+    { "name": "AI review", "command": "my-reviewer", "args": ["--base", "{{merge_base}}", "--cwd", "{{worktree}}"], "fetch": true, "modes": [] }
+  ]
+}
+```
+
+A file that is not valid, or holds an invalid action, is reported in the menu and never overwritten.
+
+### Example: Critique
+
+Critique is optional and not a dependency. The command lines below match `critique --help` of version 0.1.140; which changes Critique shows for one ref was not verified, so check it before marking **Reproduces**.
+
+| Name | Executable | Arguments |
+|---|---|---|
+| Critique | `critique` | `{{merge_base}}` |
+| Critique, committed only | `critique` | `{{merge_base}} HEAD` |
+| Critique with Claude | `critique` | `review {{merge_base}} --agent claude` |
+
+The last one is an AI workflow you configure yourself: it needs Critique and the agent it names, set up by you.
+
+### Fetch base first
+
+Off by default, per action. When on, starting the review runs `git fetch <remote> <branch>` for the worktree's effective base, then works the merge base out again. The remote and branch come from the base itself (`upstream/release/2` fetches `release/2` from `upstream`); nothing assumes `origin` or `main`.
+
+If the base is not a branch of one of the repository's remotes (a local branch, a tag, a commit), or the fetch fails, the review does not start and the panel shows git's error. It never falls back to the stale base. Normal refreshes never fetch.
+
+### Security and privacy
+
+- Nothing runs on its own. A review starts only from a click, and a configured command only after its confirmation.
+- Commands come only from `review-actions.json` in Herdr's data folder. Repository files and a worktree's `linked-changes.json` cannot add or change one. A relative path as the executable is refused, since it would run a file out of the worktree under review.
+- **AI review tools may send your source code to the provider they are configured with.** The mod sends nothing itself and uploads no diff. Read what a tool does before adding it, and avoid options that publish a hosted preview (Critique's `--web`) unless you mean to.
+- No elevated permissions, no staging, commits, pushes or automated fixes.
+
 ## Refresh
 
 The panel watches each shown worktree's folder and refreshes after changes, at most every 3× the last scan time (2 s minimum). It also polls every 15 s, or 5× the last scan time. Sibling discovery and back-links are rescanned every 60 s, after saving links and after saving the repository scope. The selected file, collapsed groups and the mode survive refreshes. Git reads never write under `.git`, so a refresh never triggers the next one.
@@ -157,6 +252,8 @@ The panel watches each shown worktree's folder and refreshes after changes, at m
 - Display limits: 1,000 files, 1,500 diff lines per file, 4,000 characters per line. Each limit is announced where it applies. Copy diff stops at 1 MiB and says so.
 - Renames show as a deletion and an addition.
 - The ref suggestions are mouse-only.
+- Review works on one worktree at a time; there is no review of all linked worktrees together yet. Use Copy diff for that.
+- Review is hidden on a remote machine.
 - On a remote machine the panel polls instead of watching folders, and Edit links is hidden.
 - Herdr never updates a cloned layout. When Herdr changes `main`, clone it again and point the Changes panel at `linked-changes`.
 
@@ -166,7 +263,7 @@ The panel watches each shown worktree's folder and refreshes after changes, at m
 rm ~/.config/herdr-app/mods/linked-changes
 herdr-app do layout.switch '{"name":"main"}'
 rm ~/.config/herdr-app/layouts/linked-changes.json   # if install.sh created it
-rm -r ~/.config/herdr-app/data/linked-changes            # repository scopes
+rm -r ~/.config/herdr-app/data/linked-changes            # repository scopes, review actions
 ```
 
 Config files stay in each worktree's git dir until the worktree is removed; delete them with `rm "$(git rev-parse --git-dir)/linked-changes.json"`.
@@ -184,4 +281,4 @@ Config files stay in each worktree's git dir until the worktree is removed; dele
 node --test test/*.test.mjs
 ```
 
-The tests build throwaway repositories and worktrees in a temp folder and cover discovery, links, back-links, excludes, the three modes, bases and fallbacks, saving, and repository scope (including the number of `git worktree list` runs). The UI has no automated tests.
+The tests build throwaway repositories and worktrees in a temp folder and cover discovery, links, back-links, excludes, the three modes, bases and fallbacks, saving, repository scope (including the number of `git worktree list` runs), and review actions: argument splitting and placeholder expansion, the actions file, the built-in diff in all three modes in a worktree with spaces in its path, per-worktree bases, fetch and its failures, and missing programs. The UI has no automated tests.

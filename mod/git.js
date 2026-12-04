@@ -293,3 +293,138 @@ export async function save(io, own, rows) {
   }
   return written;
 }
+
+// ---- Review actions: programs the person configured, launched on one worktree in a new
+// terminal. They live in one file in Herdr's data folder, never in a repository or a worktree
+// config, so a checkout cannot make the panel run anything:
+//   { "version": 1, "actions": [{ "name": "Critique", "command": "critique",
+//       "args": ["{{merge_base}}"], "fetch": false, "modes": ["all"] }] }
+// `command` and `args` are an argv, never a shell string. `modes` empty or absent means the
+// action does not say which comparison it reproduces.
+
+export const PLACEHOLDERS = ["repo", "worktree", "branch", "base", "merge_base", "mode"];
+
+// Arguments as typed in one field: split on spaces, quotes group, adjacent pieces join.
+export function splitArgs(text) {
+  const out = [];
+  let cur = null, quote = null;
+  for (const ch of text) {
+    if (quote) { if (ch === quote) quote = null; else cur += ch; }
+    else if (ch === '"' || ch === "'") { quote = ch; cur ??= ""; }
+    else if (/\s/.test(ch)) { if (cur !== null) out.push(cur); cur = null; }
+    else cur = (cur ?? "") + ch;
+  }
+  if (quote) throw new Error(`Unclosed ${quote} in the arguments`);
+  if (cur !== null) out.push(cur);
+  return out;
+}
+
+// The inverse of splitArgs, also how a command is shown before it runs.
+export const joinArgs = (args) => args.map((a) => /^[^\s"']+$/.test(a) ? a : `'${a.replaceAll("'", `'"'"'`)}'`).join(" ");
+
+// Fills {{placeholders}} in each argument, in one pass: a value is never expanded again and
+// never split. An unknown name, or one with no value for this worktree, is an error.
+export function expand(args, values) {
+  return args.map((arg) => arg.replace(/\{\{(\w+)\}\}/g, (m, name) => {
+    if (!PLACEHOLDERS.includes(name)) throw new Error(`Unknown placeholder ${m}`);
+    if (!values[name]) throw new Error(`${m} has no value for this worktree`);
+    return String(values[name]);
+  }));
+}
+
+// Throws unless `a` is a usable action. A relative path as the program is refused: it would
+// run a file out of whichever worktree is being reviewed.
+export function checkAction(a) {
+  if (!a || typeof a !== "object" || Array.isArray(a)) throw new Error("an action must be an object");
+  if (typeof a.name !== "string" || !a.name.trim()) throw new Error("an action has no name");
+  const label = `"${a.name}"`;
+  if (typeof a.command !== "string" || !a.command.trim()) throw new Error(`${label} has no executable`);
+  if (a.command.includes("/") && !/^(\/|~\/)/.test(a.command)) throw new Error(`${label}: the executable must be a program name or an absolute path, not a path inside the worktree`);
+  if (!Array.isArray(a.args) || a.args.some((x) => typeof x !== "string")) throw new Error(`${label}: "args" must be a list of strings`);
+  try { expand(a.args, Object.fromEntries(PLACEHOLDERS.map((p) => [p, "x"]))); }
+  catch (e) { throw new Error(`${label}: ${e.message}. Known: ${PLACEHOLDERS.map((p) => `{{${p}}}`).join(" ")}`); }
+  if (a.modes !== undefined && (!Array.isArray(a.modes) || a.modes.some((m) => !MODES.includes(m)))) throw new Error(`${label}: "modes" may hold ${MODES.join(", ")}`);
+  return a;
+}
+
+export async function readActions(io, file) {
+  const text = await io.read(file).catch(() => null);
+  if (text === null) return { file, text, actions: [] };
+  const name = tilde(file, io.home);
+  let data;
+  try { data = JSON.parse(text); } catch (e) { throw new Error(`${name} is not valid JSON (${e.message}); fix or delete it`); }
+  if (!data || !Array.isArray(data.actions)) throw new Error(`${name} has no "actions" list; fix or delete it`);
+  try { data.actions.forEach(checkAction); } catch (e) { throw new Error(`${name}: ${e.message}`); }
+  return { file, text, actions: data.actions };
+}
+
+// Replaces the list. Refuses when the file changed since `text` was read or is not valid.
+export async function saveActions(io, file, text, actions) {
+  actions.forEach(checkAction);
+  const now = await readActions(io, file);
+  if (now.text !== text) throw new Error(`${tilde(file, io.home)} changed since the editor opened; reopen it`);
+  await io.write(file, JSON.stringify({ version: 1, actions }, null, 2) + "\n", text);
+}
+
+// Updates the remote-tracking branch `ref` names ("upstream/feat/x": remote upstream, branch
+// feat/x). Only ever called for an action that asks for it. Throws when `ref` is not a branch
+// of one of this repository's remotes, or when the fetch fails.
+export async function fetchBase(io, root, ref) {
+  const remotes = (await git(io, root, ["remote"])).stdout.split("\n").filter(Boolean);
+  const remote = remotes.filter((r) => ref.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0];
+  if (!remote) throw new Error(`Cannot fetch: base "${ref}" is not a branch of a remote of this repository`);
+  let r;
+  try { r = await io.exec("git", ["fetch", "--", remote, ref.slice(remote.length + 1)], root, 120000); }
+  catch (e) { throw new Error(`Fetching ${ref} failed: ${e?.message ?? e}`); }
+  if (r.code !== 0) throw new Error(`Fetching ${ref} failed: ${r.stderr.trim() || "git fetch failed"}`);
+}
+
+// Everything a review of one worktree needs, resolved now: the placeholder values plus the
+// mode's range. With `fetch`, the base is fetched first and the merge base worked out again.
+// Throws rather than hand back a scope the panel would not show (missing worktree, invalid
+// base, failed fetch, nothing committed). A review of several worktrees is a list of these.
+export async function reviewContext(io, root, mode, { fetch = false } = {}) {
+  const self = await info(io, root).catch(() => null);
+  if (!self) throw new Error(`Worktree not found: ${tilde(root, io.home)}`);
+  const configured = (await readConfig(io, self.gitDir, self.root)).base;
+  let base = await resolveBase(io, self.root, configured);
+  if (fetch) {
+    await fetchBase(io, self.root, configured ?? base.ref);
+    base = await resolveBase(io, self.root, configured);
+  }
+  if (base.error) throw new Error(base.error);
+  const r = range(mode, base);
+  if (r.none) throw new Error("No commits yet: there is nothing committed to review");
+  const branch = (await git(io, self.root, ["branch", "--show-current"])).stdout.trim();
+  return { repo: self.repo, worktree: self.root, branch, base: base.head ? base.ref : EMPTY_TREE, merge_base: base.commit, mode, range: r, warning: base.warning ?? null };
+}
+
+// One line saying exactly what a review covers.
+export function scopeLine(c) {
+  const from = c.mode === "uncommitted" ? "HEAD" : `merge base ${c.merge_base.slice(0, 10)} (${c.base})`;
+  const to = c.range.to ? "HEAD" : `working tree${c.range.untracked ? ", untracked files included" : ""}`;
+  return `${c.repo} · ${c.branch || "detached HEAD"} · ${c.mode}: ${from} → ${to}${c.warning ? ` · ${c.warning}` : ""}`;
+}
+
+// The built-in review: the mode's diff through git's own pager, untracked files as added.
+// The values travel as arguments of a fixed script, never inside its text.
+const DIFF_SCRIPT = `title=$1 untracked=$2; shift 2
+pager=$(git var GIT_PAGER 2>/dev/null) || pager=cat
+{
+  printf '%s\\n\\n' "$title"
+  git --no-optional-locks diff --color=always "$@" -- || echo "git diff failed: THIS REVIEW IS INCOMPLETE"
+  if [ "$untracked" = 1 ]; then
+    { git ls-files --others --exclude-standard -z || echo "listing untracked files failed: THIS REVIEW IS INCOMPLETE" >&2; } |
+      xargs -0 -n1 sh -c '[ -n "$1" ] && git diff --color=always --no-index -- /dev/null "$1"; true' sh
+  fi
+} | LESS=\${LESS-FRX} sh -c "$pager"`;
+
+export function diffCommand(c) {
+  const r = c.range;
+  return ["sh", "-c", DIFF_SCRIPT, "linked-changes-review", scopeLine(c), r.untracked ? "1" : "0", r.from, ...(r.to ? [r.to] : [])];
+}
+
+// Whether `command` can be started from `cwd`, as far as Herdr's environment can tell.
+export async function hasCommand(io, command, cwd) {
+  return (await io.exec("sh", ["-c", 'command -v -- "$1" >/dev/null 2>&1', "sh", command], cwd)).code === 0;
+}

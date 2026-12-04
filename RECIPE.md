@@ -12,13 +12,17 @@ A Changes panel for the side panel column that shows everything a feature change
   - The file list, one group per worktree. With more than one worktree, each group has a header row: ▾ or ▸, the repository name semibold (`repo · folder` when two worktrees of one repository show), the branch (`dim`), the file count and the group's totals; under the name a 10px line saying what it is compared against: `vs origin/main`, `vs origin/feat/x (configured)`, `vs origin/master (fallback)`, `vs HEAD (uncommitted only)`. A warning line in `blocked` when only `HEAD` is available or the repository has no commits; the error in `ansi1` when the base is invalid or the scan failed. Hovering the line shows the merge-base commit; hovering the header shows the worktree path.
   - File rows, 26px, indented under their group: the status letter (A `ansi2`, D and U `ansi1`, M `blocked`), the folder in `dim` and the file name, the row's `+`/`−` counts; the full path on hover. "No changes" under an empty group, "N more files not listed" when the 1,000-file limit cuts it.
   - The diff of the selected file below, in the terminal font: hunk headers on `raised`, added and removed lines tinted `ansi2` and `ansi1` at low opacity, a line-number gutter. A dim last line when the diff is cut at 1,500 lines.
-  - A note line at the bottom for copy results and errors.
+  - A "Review ▾" button on every group (10px, bordered) opening a popup: "Git diff", "Git diff · fetch base first", the configured actions (dimmed with "Committed only" when the mode is not one they reproduce), a rule, "Configure review actions…".
+  - Before a configured action runs, a block on `raised` under the toolbar: "Review · name", the worktree, the command line in the terminal font, a fetch line, the scope (or a `blocked` warning when the action declares no modes), the AI notice, "Cancel" and "Run".
+  - A note line at the bottom for copy results and errors; review errors in `ansi1`, dismissed by a click.
 - **Edit Links**, replacing the list and diff:
   - "Discover worktrees on the same branch" with a checkbox and "Current branch: …" below.
   - "INCLUDED WORKTREES (n)": the current worktree tagged "Current", then each included worktree with a checkbox, repository, branch, path and tags for why it shows ("Same branch" `ansi2`, "Manual link" `accent`, "Back-link" `ansi4`). Every included row has a "Base" field; typing in it opens a popup of that repository's branches and tags, most recent first, top 8.
   - "AVAILABLE WORKTREES": "Discovering worktrees in X of Y repositories." with a "Change" link, a filter field ("Filter, or paste a worktree path and press Enter"), and the other worktrees, "Excluded" in `ansi1` on hidden ones.
   - A footer: where it saves, "Cancel", and "Save" on `solid`. Errors in `ansi1` above it.
 - **Repository Scope**, replacing the list and diff: the parent folder and "N of M enabled", a line on what the scope does, "Select all", "Deselect all" and (once a scope is saved) "Discover all repositories", a filter field, one checkbox row per repository ("Missing" in `blocked` for saved ones that are gone), and the same footer.
+
+- **Review Actions**, replacing the list and diff: one bordered card per action with a Name field, ↑ ↓ Remove, an Executable and an Arguments field, a "Fetch base first" checkbox and three "Reproduces" toggles; "+ Add action"; the same footer.
 
 ## How it behaves
 
@@ -36,15 +40,16 @@ A Changes panel for the side panel column that shows everything a feature change
 - Edit links: checking a row adds a manual link unless it is shown anyway; unchecking a same-branch or back-link row adds it to `exclude`, unchecking a manual link removes it. Enter on a path starting with `~`, `/` or `.` links it. Save checks every changed base with `git rev-parse --verify --quiet <ref>^{commit}` in its own worktree and re-reads every file first; any failure saves nothing. Then it writes other worktrees' files (keeping their other keys), then the current one, each with `writeTextFile(path, text, expected)` so a file changed since the editor opened is refused. Invalid JSON is reported and never overwritten. Cancel drops everything.
 - Repository scope: per parent folder in `<appHome>/data/linked-changes/scopes.json`, `{ version: 1, scopes: { "<folder>": { repositories: [...] } } }`. No entry means every repository; an empty list means none. Repositories out of scope get no `git worktree list` and no config reads; manual links, the current worktree, excludes and `discover: false` are unaffected. Repositories are folders in the parent with a `.git`, skipping linked worktrees (a `.git` file pointing into `/worktrees/`).
 - Copy paths writes every group's header (repository, path, branch, mode, base) and its files to the clipboard (`cx.write_to_clipboard`). Copy diff adds each group's `git diff` and the untracked files' text, cut at 1 MiB with a line saying so.
-- On a remote machine (`focused().terminal` addressed `machine/t1`, or a space on another machine) it polls instead of watching, ignores the scope, and hides both editors.
+- Review: a pick resolves the worktree again (`reviewContext`: config base, merge base, branch, the mode's range), optionally after `git fetch -- <remote> <branch>` taken from the base ref, and opens `run("tab.new", { name, space, folder, argv })` in the shown space. The built-in diff is a fixed `sh -c` script with the refs as positional arguments; untracked files go through `git diff --no-index`. Configured actions come only from `<appHome>/data/linked-changes/review-actions.json` (`{ version: 1, actions: [{ name, command, args, fetch, modes }] }`), expand `{{repo}} {{worktree}} {{branch}} {{base}} {{merge_base}} {{mode}}` per argument, are checked with `command -v`, and are shown before they run. Any failure (missing worktree, invalid base, failed fetch, missing program, a mode the action does not reproduce) starts nothing.
+- On a remote machine (`focused().terminal` addressed `machine/t1`, or a space on another machine) it polls instead of watching, ignores the scope, and hides the editors and Review.
 
 ## Built from
 
 - **Mod** `mod/` (installed as `mods/linked-changes/`): `main.js` is the view; `git.js` holds all git and config logic with no Herdr imports, so `test/git.test.mjs` runs it under Node against throwaway repositories (`node --test test/*.test.mjs`). `mod.json` is `{ "place": "none" }`.
 - **Layout**: any layout whose Changes block has `"content": { "mod": "linked-changes" }`. `install.sh` clones Herdr's `main` as `linked-changes` and swaps the mod in when no layout uses it yet.
-- **herdr**: `spaces`, `panes`, `focused`, `exec`, `readTextFile`, `writeTextFile` (with `expected`), `watchFolder`, `theme`, `settings`, `window`, `home`, `appHome`.
+- **herdr**: `spaces`, `panes`, `focused`, `exec`, `run` (`tab.new`), `readTextFile`, `writeTextFile` (with `expected`), `watchFolder`, `theme`, `settings`, `window`, `home`, `appHome`.
 - **gpui-kit / gpui-base**: `View`, `div`, `v_flex`, `h_flex`, `Scrollbar`, `v_virtual_list` (the diff), `InputState` / `Input`, `Popup` (the ref suggestions), `tooltip`.
-- **Programs**: `git` (`rev-parse`, `worktree list`, `branch`, `symbolic-ref`, `merge-base`, `diff`, `ls-files`, `for-each-ref`), `sh` (listing the parent folder), `mkdir` (the scope file's folder).
+- **Programs**: `git` (`rev-parse`, `worktree list`, `branch`, `symbolic-ref`, `merge-base`, `diff`, `ls-files`, `for-each-ref`, and `fetch` only for an action that asks), `sh` (listing the parent folder, the built-in diff, `command -v`), `mkdir` (the scope file's folder).
 
 ## Watch out
 

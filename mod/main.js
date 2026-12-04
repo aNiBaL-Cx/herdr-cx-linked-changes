@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
-import { collect, scan, fileDiff, readConfig, gitDirOf, save, resolve, tilde, basename, dirname, repositories, readScopes, scopeOf, saveScope, MODES, READ, CONFIG_FILE } from "./git.js";
+import { spaces, panes, focused, exec, run, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
+import { collect, scan, fileDiff, readConfig, gitDirOf, save, resolve, tilde, basename, dirname, repositories, readScopes, scopeOf, saveScope, MODES, READ, CONFIG_FILE, readActions, saveActions, splitArgs, joinArgs, expand, reviewContext, scopeLine, diffCommand, hasCommand } from "./git.js";
 
 // Linked Changes: everything a feature changed, in the focused worktree and in the worktrees
 // linked to it, grouped by worktree, against each worktree's own base.
@@ -19,7 +19,7 @@ function location() {
 const key = () => JSON.stringify(location());
 const ioFor = (on) => ({
   home: home(),
-  exec: (cmd, args, cwd) => exec(cmd, args, { cwd, on }),
+  exec: (cmd, args, cwd, timeout) => exec(cmd, args, { cwd, on, timeout }),
   read: (path) => readTextFile(path, { on }),
   write: (path, text, expected) => writeTextFile(path, text, expected),
 });
@@ -28,6 +28,13 @@ const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" 
 const fileKey = (root, path) => `${root}\0${path}`;
 // Repository scopes, per parent folder, shared by every worktree under it.
 const scopesFile = () => `${appHome()}/data/linked-changes/scopes.json`;
+// Review actions: the only place a command to run can come from.
+const actionsFile = () => `${appHome()}/data/linked-changes/review-actions.json`;
+const BUILTIN = [
+  { name: "Git diff", builtin: true, fetch: false },
+  { name: "Git diff · fetch base first", builtin: true, fetch: true },
+];
+const AI_NOTICE = "AI review tools may send source code to the provider they are configured with.";
 
 const wideGlyph = /[\p{Ideographic}\p{Emoji_Presentation}\p{Extended_Pictographic}ᄀ-ᅟ⺀-꓏가-힣︐-︙︰-﹯！-｠￠-￦]/gu;
 
@@ -73,7 +80,7 @@ function addedDiff(text, path) {
 export default class LinkedChanges extends View {
   init(_props, cx) {
     this.mode = "all"; this.mode_ = "all"; this.collapsed = new Set();
-    this.groups = []; this.rows = []; this.longest = 0; this.gutterChars = 4;
+    this.groups = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.actions = [];
     this.refresh(cx);
     cx.timer.every(500, cx => this.tick(cx));
   }
@@ -107,7 +114,8 @@ export default class LinkedChanges extends View {
       for (const w of this.ctx?.watches.values() ?? []) w?.cancel();
       this.ctx = { key: next, on, watches: new Map(), doneAt: 0, gap: 2000, pollAt: 0, run: 0, cache: {} };
       this.groups = []; this.open = null; this.closed = false; this.error = null; this.note = null; this.limited = 0;
-      this.closeEditor(); this.closeScope();
+      this.closeEditor(); this.closeScope(); this.closeActions();
+      this.menu = null; this.pending = null; this.reviewError = null;
       this.setLines([]);
     }
     // Each refresh has a number; a slower earlier one (another mode, say) never lands over it.
@@ -123,6 +131,8 @@ export default class LinkedChanges extends View {
         if (!on) {
           try { scopes = (await readScopes(io, scopesFile())).scopes; this.scopeError = null; }
           catch (e) { this.scopeError = `${e.message}. Discovering every repository until it is fixed.`; }
+          try { this.actions = (await readActions(io, actionsFile())).actions; this.actionsError = null; }
+          catch (e) { this.actions = []; this.actionsError = e.message; }
         }
         const found = await collect(io, cwd, ctx.cache, undefined, (parent) => scopeOf(scopes, parent));
         if (stale()) return;
@@ -456,6 +466,184 @@ export default class LinkedChanges extends View {
         .child(this.button("scope-save", editor.saving ? "Saving…" : "Save", t, (cx) => this.saveScope([...editor.selected], cx), true)));
   }
 
+  // ---- Review ----
+
+  // Resolves the worktree's values now and builds the argv. Throws instead of handing back a
+  // review whose scope differs from the panel's.
+  async plan(g, action, mode, fetch) {
+    const io = ioFor(null);
+    const c = await reviewContext(io, g.root, mode, { fetch });
+    if (action.builtin) return { c, argv: diffCommand(c) };
+    const program = action.command.startsWith("~/") ? home() + action.command.slice(1) : action.command;
+    if (!(await hasCommand(io, program, c.worktree))) throw new Error(`"${action.command}" was not found on PATH. Install it yourself, or set the action's executable to an absolute path. Nothing was run.`);
+    return { c, argv: [program, ...expand(action.args, c)] };
+  }
+
+  // A menu pick. The built-in diff opens at once; a configured command is shown first.
+  review(g, action, cx) {
+    const ctx = this.ctx, mode = this.mode_;
+    this.menu = null; this.pending = null; this.reviewError = null; this.note = null;
+    if (action.modes?.length && !action.modes.includes(mode)) {
+      this.reviewError = `"${action.name}" reviews ${action.modes.map((m) => MODE_LABELS[m]).join(" or ")} only; the panel shows ${MODE_LABELS[mode]}. Switch mode to run it.`;
+      return cx.notify();
+    }
+    if (action.builtin) return this.launch(g, action, mode, cx);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const { c, argv } = await this.plan(g, action, mode, false);
+        if (ctx === this.ctx) this.pending = { g, action, mode, c, argv };
+      } catch (e) { if (ctx === this.ctx) this.reviewError = `${action.name} · ${g.label}: ${e?.message ?? e}`; }
+      cx.notify();
+    });
+  }
+
+  // Opens the review in a new tab of the shown space, in the worktree's folder. Nothing is
+  // sent to a terminal that already exists.
+  launch(g, action, mode, cx) {
+    const ctx = this.ctx;
+    if (this.launching) return;
+    this.launching = true; this.reviewError = null;
+    this.note = action.fetch ? `Fetching the base of ${g.label}…` : null; cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const { c, argv } = await this.plan(g, action, mode, Boolean(action.fetch));
+        if (ctx !== this.ctx) return;
+        const space = spaces().find((s) => s.active);
+        run("tab.new", { name: `Review · ${g.label}`, folder: c.worktree, argv, ...(space ? { space: space.id } : {}) });
+        this.pending = null; this.note = `${action.name}: opened in a new tab · ${scopeLine(c)}`;
+      } catch (e) { if (ctx === this.ctx) { this.note = null; this.reviewError = `${action.name} · ${g.label}: ${e?.message ?? e}`; } }
+      finally { this.launching = false; cx.notify(); }
+    });
+  }
+
+  reviewMenu(g, t) {
+    const open = this.menu === g.root, mode = this.mode_;
+    const trigger = div().id(`review-${g.root}`).h(18).px(6).flex().items_center().rounded(5).border_1().border_color(t.border).cursor_pointer()
+      .text_size(10).text_color(t.muted).hover((s) => s.bg(t.hover)).tooltip("Review this worktree's changes in a new terminal tab")
+      .on_click((_e, cx) => { cx.stop_propagation(); this.menu = g.root; cx.notify(); }).child("Review ▾");
+    const item = (id, label, hint, onClick) => h_flex().id(`review-${id}-${g.root}`).px(8).py(4).gap(8).rounded(4).cursor_pointer().text_size(11).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
+      .child(div().flex_1().text_color(hint ? t.dim : t.foreground).child(label))
+      .when(Boolean(hint), (e) => e.child(div().flex_none().text_size(10).text_color(t.dim).child(hint)));
+    return Popup.new(`review-menu-${g.root}`, trigger).flex_none().anchor("top_right").when(open, (el) => el.content(
+      v_flex().min_w(230).p(4).rounded(6).border_1().border_color(t.border).bg(t.raised).shadow_md()
+        .on_mouse_down_out((_e, cx) => { this.menu = null; cx.notify(); })
+        .children(BUILTIN.map((a, i) => item(`builtin-${i}`, a.name, null, (cx) => this.review(g, a, cx))))
+        .children(this.actions.map((a, i) => item(`action-${i}`, a.name,
+          a.modes?.length && !a.modes.includes(mode) ? `${a.modes.map((m) => MODE_LABELS[m]).join(", ")} only` : null, (cx) => this.review(g, a, cx))))
+        .when(Boolean(this.actionsError), (e) => e.child(div().px(8).py(4).max_w(300).text_size(10).text_color(t.ansi1).child(this.actionsError)))
+        .child(div().my(4).h(1).bg(t.border))
+        .child(item("configure", "Configure review actions…", null, (cx) => this.editActions(cx)))));
+  }
+
+  // The command about to run, where, and what it may not match. Shown before any configured
+  // command starts.
+  pendingView(t) {
+    const { g, action, mode, c, argv } = this.pending;
+    const line = (text, color = t.dim) => div().text_size(10).text_color(color).child(text);
+    return v_flex().flex_none().px(12).py(8).gap(4).border_b(1).border_color(t.border).bg(t.raised)
+      .child(div().text_size(12).font_semibold().child(`Review · ${action.name}`))
+      .child(line(`In ${tilde(c.worktree, home())} · new tab in this space`))
+      .child(div().px(8).py(4).rounded(5).bg(t.background).font_family(settings().font_family ?? "JetBrains Mono").text_size(11).child(`$ ${joinArgs(argv)}`))
+      .when(Boolean(action.fetch), (e) => e.child(line(`Fetches ${c.base} first; the merge base above is worked out again after the fetch.`)))
+      .child(action.modes?.length
+        ? line(`Panel scope: ${scopeLine(c)}`)
+        : line(`This action does not declare which modes it reproduces: it may review something other than the panel's ${MODE_LABELS[mode]} view.`, t.blocked))
+      .child(line(AI_NOTICE))
+      .child(h_flex().gap(8).pt(2).child(div().flex_1())
+        .child(this.button("review-cancel", "Cancel", t, (cx) => { this.pending = null; cx.notify(); }))
+        .child(this.button("review-run", this.launching ? "Starting…" : "Run", t, (cx) => this.launch(g, action, mode, cx), true)));
+  }
+
+  // ---- Review actions editor ----
+
+  editActions(cx) {
+    const ctx = this.ctx;
+    this.menu = null;
+    if (!ctx || ctx.on || this.actionsEditor) return;
+    cx.spawn(async (cx) => {
+      let stored;
+      try { stored = await readActions(ioFor(null), actionsFile()); }
+      catch (e) { this.reviewError = e.message; return cx.notify(); }
+      if (ctx !== this.ctx) return;
+      const editor = { text: stored.text, rows: [], next: 0, error: null, saving: false };
+      for (const a of stored.actions) this.addAction(editor, a);
+      this.actionsEditor = editor; this.pending = null;
+      cx.notify();
+    });
+  }
+
+  addAction(editor, a = { name: "", command: "", args: [], fetch: false }) {
+    const field = (placeholder, value) => { const s = InputState.new({ placeholder }); s.set_value(value); return s; };
+    editor.rows.push({ id: editor.next++, raw: a, fetch: Boolean(a.fetch), modes: new Set(a.modes ?? []),
+      name: field("Name", a.name), command: field("Executable", a.command), args: field("Arguments, e.g. review {{merge_base}} --agent claude", joinArgs(a.args)) });
+  }
+
+  closeActions() {
+    for (const r of this.actionsEditor?.rows ?? []) { r.name.release(); r.command.release(); r.args.release(); }
+    this.actionsEditor = null;
+  }
+
+  saveActions(cx) {
+    const editor = this.actionsEditor;
+    if (!editor || editor.saving) return;
+    let actions;
+    try {
+      actions = editor.rows.map((r) => ({ ...r.raw, name: r.name.value().trim(), command: r.command.value().trim(),
+        args: splitArgs(r.args.value()), fetch: r.fetch, modes: MODES.filter((m) => r.modes.has(m)) }));
+    } catch (e) { editor.error = `Not saved: ${e.message}`; return cx.notify(); }
+    editor.saving = true; editor.error = null; cx.notify();
+    cx.spawn(async (cx) => {
+      const io = ioFor(null), file = actionsFile();
+      try {
+        await io.exec("mkdir", ["-p", dirname(file)], appHome());
+        await saveActions(io, file, editor.text, actions);
+        if (this.actionsEditor !== editor) return;
+        this.closeActions(); this.actions = actions; this.actionsError = null;
+      } catch (e) { editor.error = `Not saved: ${e?.message ?? e}`; }
+      finally { editor.saving = false; cx.notify(); }
+    });
+  }
+
+  actionsView(t) {
+    const editor = this.actionsEditor, rows = editor.rows;
+    const input = (state) => div().h(26).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
+      .child(Input.new(state).h_full().text_size(11).text_color(t.foreground));
+    const move = (i, by) => { const [r] = rows.splice(i, 1); rows.splice(i + by, 0, r); };
+    return v_flex().flex_1().min_h(0).on_key_down((e, cx) => this.escape(e, cx, () => this.closeActions()))
+      .child(v_flex().flex_none().px(14).pt(10).pb(4).gap(2)
+        .child(div().text_size(11).text_color(t.dim).child("Commands the Review menu can start in a new terminal tab, in the chosen worktree. The executable and each argument are passed as they are, never through a shell line."))
+        .child(div().text_size(11).text_color(t.dim).child("Placeholders in arguments: {{repo}} {{worktree}} {{branch}} {{base}} {{merge_base}} {{mode}}. Quote an argument that holds spaces."))
+        .child(div().text_size(11).text_color(t.blocked).child(AI_NOTICE)))
+      .child(div().flex_1().min_h(0).relative()
+        .child(v_flex().id("actions-list").absolute().inset_0().overflow_y_scroll().px(8).pb(8).gap(6)
+          .children(rows.map((r, i) => v_flex().flex_none().p(8).gap(6).rounded(7).border_1().border_color(t.border)
+            .child(h_flex().gap(4).items_center()
+              .child(input(r.name).flex_1().min_w(0))
+              .when(i > 0, (e) => e.child(this.link(`action-up-${r.id}`, "↑", t, (cx) => { move(i, -1); cx.notify(); })))
+              .when(i < rows.length - 1, (e) => e.child(this.link(`action-down-${r.id}`, "↓", t, (cx) => { move(i, 1); cx.notify(); })))
+              .child(this.link(`action-remove-${r.id}`, "Remove", t, (cx) => { rows.splice(i, 1); r.name.release(); r.command.release(); r.args.release(); cx.notify(); })))
+            .child(h_flex().gap(6).items_center().child(input(r.command).w(120).flex_none()).child(input(r.args).flex_1().min_w(0)))
+            .child(h_flex().gap(4).items_center()
+              .child(h_flex().id(`action-fetch-${r.id}`).gap(6).items_center().cursor_pointer()
+                .tooltip("Runs git fetch for the worktree's base before starting, then works the merge base out again. A failed fetch stops the review.")
+                .on_click((_e, cx) => { r.fetch = !r.fetch; cx.notify(); })
+                .child(this.check(r.fetch, t)).child(div().text_size(11).child("Fetch base first")))
+              .child(div().flex_1())
+              .child(div().id(`action-modes-${r.id}`).text_size(10).text_color(t.dim).child("Reproduces")
+                .tooltip("The comparison modes this command reproduces. It runs only in those. With none marked, it runs in any mode with a warning that its scope may differ."))
+              .children(MODES.map((m) => this.link(`action-mode-${m}-${r.id}`, MODE_LABELS[m], t, (cx) => { if (r.modes.has(m)) r.modes.delete(m); else r.modes.add(m); cx.notify(); }, r.modes.has(m)))))))
+          .when(!rows.length, (e) => e.child(div().px(6).py(4).text_size(11).text_color(t.dim).child("No review actions yet. Git diff is always available.")))
+          .child(h_flex().flex_none().child(this.link("action-add", "+ Add action", t, (cx) => { this.addAction(editor); cx.notify(); }))))
+        .child(Scrollbar.vertical("actions-list").absolute().inset_0()))
+      .when(Boolean(editor.error), (e) => e.child(div().flex_none().px(12).py(6).text_size(11).text_color(t.ansi1).child(editor.error)))
+      .child(h_flex().flex_none().p(8).gap(8).items_center().border_t(1).border_color(t.border)
+        .child(div().flex_1().min_w(0).text_size(10).text_color(t.dim).truncate().child(`Saved in ${tilde(actionsFile(), home())}`))
+        .child(this.button("actions-cancel", "Cancel", t, (cx) => { this.closeActions(); cx.notify(); }))
+        .child(this.button("actions-save", editor.saving ? "Saving…" : "Save", t, (cx) => this.saveActions(cx), true)));
+  }
+
   // ---- View ----
 
   check(on, t) {
@@ -592,7 +780,7 @@ export default class LinkedChanges extends View {
   }
 
   groupView(g, t) {
-    const open = !this.collapsed.has(g.root), multi = this.groups.length > 1;
+    const open = !this.collapsed.has(g.root), multi = this.groups.length > 1, review = !this.ctx.on;
     const color = (s) => s === "A" ? t.ansi2 : s === "D" || s === "U" ? t.ansi1 : t.blocked;
     return v_flex().flex_none()
       .when(multi, (e) => e.child(h_flex().id(`group-${g.root}`).flex_none().px(8).py(4).gap(8).items_start().rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
@@ -606,8 +794,10 @@ export default class LinkedChanges extends View {
           .child(this.baseLine(g, t) ?? div()))
         .child(div().flex_none().text_size(10).text_color(t.dim).pt(2).child(g.error ? "" : plural(g.total, "file")))
         .when(g.add > 0, (e) => e.child(div().flex_none().pt(2).text_size(10).text_color(t.ansi2).child(`+${g.add}`)))
-        .when(g.del > 0, (e) => e.child(div().flex_none().pt(2).text_size(10).text_color(t.ansi1).child(`−${g.del}`)))))
-      .when(!multi, (e) => e.child(h_flex().px(8).pb(2).gap(6).child(this.baseLine(g, t) ?? div())))
+        .when(g.del > 0, (e) => e.child(div().flex_none().pt(2).text_size(10).text_color(t.ansi1).child(`−${g.del}`)))
+        .when(review, (e) => e.child(this.reviewMenu(g, t)))))
+      .when(!multi, (e) => e.child(h_flex().px(8).pb(2).gap(6).items_start().child(div().flex_1().min_w(0).child(this.baseLine(g, t) ?? div()))
+        .when(review, (e) => e.child(this.reviewMenu(g, t)))))
       .when(open, (e) => e
         .children(g.files.map((f) => {
           const id = fileKey(g.root, f.path), slash = f.path.lastIndexOf("/");
@@ -632,36 +822,42 @@ export default class LinkedChanges extends View {
     const t = theme(), size = settings().font_size, files = this.files;
     const add = this.groups.reduce((n, g) => n + g.add, 0), del = this.groups.reduce((n, g) => n + g.del, 0);
     const total = this.groups.reduce((n, g) => n + g.total, 0);
-    const loading = this.ctx?.loading, canEdit = Boolean(this.ctx?.self && !this.ctx.on && !this.editor);
+    const actionsEditor = this.actionsEditor, scopeEditor = !actionsEditor && this.scopeEditor, linksEditor = !actionsEditor && !scopeEditor && this.editor;
+    const main = !actionsEditor && !scopeEditor && !linksEditor;
+    const loading = this.ctx?.loading, canEdit = Boolean(main && this.ctx?.self && !this.ctx.on);
     const failed = this.groups.filter((g) => g.error).length;
     const meta = (text, color = t.muted) => div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(color).child(text);
     return v_flex().id("changes").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
-        .child(div().font_semibold().child(this.scopeEditor ? "Repository Scope" : this.editor ? "Edit Links" : "Linked Changes"))
-        .when(!this.editor && !this.scopeEditor, (e) => e
+        .child(div().font_semibold().child(actionsEditor ? "Review Actions" : scopeEditor ? "Repository Scope" : linksEditor ? "Edit Links" : "Linked Changes"))
+        .when(main, (e) => e
           .child(meta(plural(total, "file")))
           .when(this.groups.length > 1, (e) => e.child(meta(plural(this.groups.length, "worktree"))))
           .when(failed > 0, (e) => e.child(meta(`${failed} failed`, t.ansi1)))
           .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`)))
-        .when(Boolean(this.editor || this.scopeEditor), (e) => e.child(div().flex_1()))
-        .when(canEdit && !this.scopeEditor, (e) => e
+        .when(!main, (e) => e.child(div().flex_1()))
+        .when(canEdit, (e) => e
           .child(this.button("scope-edit", "Repositories", t, (cx) => this.editScope(cx)))
           .child(this.button("links-edit", "Edit links", t, (cx) => this.editLinks(cx)))))
-      .when(Boolean(this.scopeEditor), (el) => el.child(this.scopeView(t)))
-      .when(Boolean(this.editor) && !this.scopeEditor, (el) => el.child(this.linksView(t)))
-      .when(!this.editor && !this.scopeEditor, (el) => el
+      .when(Boolean(actionsEditor), (el) => el.child(this.actionsView(t)))
+      .when(Boolean(scopeEditor), (el) => el.child(this.scopeView(t)))
+      .when(Boolean(linksEditor), (el) => el.child(this.linksView(t)))
+      .when(main, (el) => el
         .child(h_flex().flex_none().px(8).py(5).gap(2).items_center().border_b(1).border_color(t.border)
           .children(MODES.map((m) => this.link(`mode-${m}`, MODE_LABELS[m], t, (cx) => this.setMode(m, cx), this.mode === m)))
           .child(div().flex_1())
           .when(files.length > 0, (e) => e
             .child(this.link("copy-files", "Copy paths", t, (cx) => this.copyFiles(cx)))
             .child(this.link("copy-diff", "Copy diff", t, (cx) => this.copyDiff(cx)))))
+        .when(Boolean(this.pending), (e) => e.child(this.pendingView(t)))
         .child(div().flex_1().min_h(44).max_h(this.listHeight()).relative().border_b(1).border_color(t.border)
           .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(6).gap(2).children(this.groups.map((g) => this.groupView(g, t)))
             .when(!this.groups.length, (e) => e.child(div().p(8).text_color(this.error ? t.ansi1 : t.dim).child(this.error || (loading ? "Loading changes…" : "No folder")))))
           .child(Scrollbar.vertical("changes-list").absolute().inset_0()))
         .when(this.limited > 0, (el) => el.child(div().px(12).py(4).text_size(11).text_color(t.blocked).child(`Showing the first ${MAX_FILES.toLocaleString("en-US")} files; ${plural(this.limited, "file")} not listed`)))
         .child(this.diffArea(t, size)))
+      .when(Boolean(this.reviewError), (e) => e.child(div().id("review-error").px(10).py(6).text_size(11).text_color(t.ansi1).cursor_pointer().tooltip("Click to dismiss")
+        .on_click((_e, cx) => { this.reviewError = null; cx.notify(); }).child(this.reviewError)))
       .when(Boolean(this.scopeError), (e) => e.child(div().px(10).py(6).text_size(11).text_color(t.ansi1).child(this.scopeError)))
       .when(Boolean(this.note), (e) => e.child(div().px(10).py(6).text_size(11).text_color(t.dim).child(this.note)));
   }
