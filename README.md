@@ -111,7 +111,7 @@ Paths are the absolute paths git reports, so the same folder reached through a r
 - **Base**, on every included worktree, is that worktree's comparison base: any branch, tag or commit. Typing lists matching branches and tags, most recent first.
 - **Available worktrees** lists the rest from the repositories in scope, with a filter; **Change** opens the repository scope without losing your link edits. To link a worktree outside the sibling folder, paste its path (`/…`, `~/…` or relative) and press Enter. Excluded worktrees are tagged Excluded.
 
-**Cancel** discards every edit. **Save** first checks every base exists and that no config file changed or became invalid since the editor opened; if anything fails, nothing is written and the error says why. Files are then written one at a time, other worktrees' first, then the current one. This is not atomic: if a write fails midway, the error names the files already saved.
+**Cancel**, or Escape while typing in one of the editor's fields, discards every edit (a first Escape closes the ref suggestions). **Save** first checks every base exists and that no config file changed or became invalid since the editor opened; if anything fails, nothing is written and the error says why. Files are then written one at a time, other worktrees' first, then the current one. This is not atomic: if a write fails midway, the error names the files already saved.
 
 ## Configuration
 

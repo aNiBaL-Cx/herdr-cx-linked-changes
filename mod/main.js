@@ -363,6 +363,15 @@ export default class LinkedChanges extends View {
     if (!r.shown) { if (!r.implicit) links.add(r.path); this.loadRowBase(r.path, cx); }
   }
 
+  // Escape in an editor field: first closes the ref suggestions, then cancels the editor.
+  // Keys only arrive while one of the editor's fields has focus, so terminals keep Escape.
+  escape(e, cx, cancel) {
+    if (e.key !== "escape") return;
+    cx.stop_propagation();
+    if (this.editor?.picker) this.editor.picker = null; else cancel();
+    cx.notify();
+  }
+
   // ---- Repository scope ----
 
   editScope(cx) {
@@ -414,7 +423,7 @@ export default class LinkedChanges extends View {
       .filter((r) => !q || basename(r.path).toLowerCase().includes(q));
     const enabled = editor.all.filter((r) => editor.selected.has(r)).length;
     const toggle = (path) => { if (editor.selected.has(path)) editor.selected.delete(path); else editor.selected.add(path); };
-    return v_flex().flex_1().min_h(0)
+    return v_flex().flex_1().min_h(0).on_key_down((e, cx) => this.escape(e, cx, () => this.closeScope()))
       .child(v_flex().flex_none().px(14).pt(10).gap(2)
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).text_size(11).text_color(t.dim).truncate().child(`${tilde(editor.parent, home())}/`))
@@ -498,7 +507,7 @@ export default class LinkedChanges extends View {
     const included = rows.filter((r) => r.shown);
     const available = rows.filter((r) => !r.shown && (!q || /^[~/.]/.test(q) || `${r.repo} ${r.branch ?? ""} ${r.path}`.toLowerCase().includes(q)));
     const branch = ctx.branch || "detached HEAD";
-    return v_flex().flex_1().min_h(0)
+    return v_flex().flex_1().min_h(0).on_key_down((e, cx) => this.escape(e, cx, () => { this.closeEditor(); this.note = null; }))
       .child(div().flex_1().min_h(0).relative()
         .child(v_flex().id("links-list").absolute().inset_0().overflow_y_scroll().pb(8)
           .child(h_flex().id("links-discover").flex_none().mx(6).mt(6).px(8).py(6).gap(8).items_center().rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
