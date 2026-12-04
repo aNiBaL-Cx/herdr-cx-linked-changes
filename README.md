@@ -46,8 +46,8 @@ It is read-only: no commits, staging, pushes or branch switches.
 Requires Herdr Desktop (`herdr-app`) 0.1.20 or later. Tested on macOS.
 
 ```sh
-git clone https://github.com/<owner>/herdr-linked-changes ~/projects/herdr-linked-changes
-~/projects/herdr-linked-changes/install.sh
+git clone https://github.com/aNiBaL-Cx/cx-herdr-linked-changes ~/projects/cx-herdr-linked-changes
+~/projects/cx-herdr-linked-changes/install.sh
 ```
 
 `install.sh` links `mod/` into `~/.config/herdr-app/mods/linked-changes`. If no layout uses the mod yet, it clones Herdr's `main` layout as `linked-changes`, points its Changes panel at the mod and shows it. Updates are a `git pull`.
