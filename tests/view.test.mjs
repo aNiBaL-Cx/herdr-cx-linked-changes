@@ -395,14 +395,25 @@ test("a worktree probe overtaken by a newer context change is dropped", async ()
 test("a refresh of the old context finishing after a context change is dropped", async () => {
   const { dir, app } = workspace();
   const view = await mountIn(app, app);
-  const gate = hold((args) => args[1] === app && args.includes("--show-toplevel"));
-  view.refresh(cx);
-  await until(() => gate.hit, "old refresh started");
   const other = join(dir, "code", "other");
-  await cd(view, app, other);
-  gate.release(); await until(() => gate.done, "old refresh done"); await tick(); await tick();
-  assert.equal(view.ctx.self.root, other);
-  assert.deepEqual(view.groups.map((g) => g.root), [other]);
+  // Held while finding the repository (first stale guard), then while scanning it (second guard).
+  for (const stage of ["--show-toplevel", "--name-status"]) {
+    await cd(view, app, app);
+    await until(() => view.ctx.self?.root === app && !view.ctx.loading, "back on app");
+    const gate = hold((args, opts) => (args[1] === app || opts?.cwd === app) && args.includes(stage));
+    view.refresh(cx);
+    await until(() => gate.hit, `old refresh held at ${stage}`);
+    const old = view.ctx;
+    await cd(view, app, other);
+    await until(() => view.ctx.self?.root === other && !view.ctx.loading, "other shown");
+    const late = [], seen = H.exec;
+    H.exec = (cmd, args, opts) => { if (args[1] === app || opts?.cwd === app) late.push(args.join(" ")); return seen(cmd, args, opts); };
+    gate.release(); await until(() => !old.loading, "old refresh finished");
+    H.exec = seen;
+    if (stage === "--show-toplevel") assert.ok(!late.some((a) => a.includes("--name-status")), "the old context is not scanned");
+    assert.equal(view.ctx.self.root, other, stage);
+    assert.deepEqual(view.groups.map((g) => g.root), [other], stage);
+  }
 });
 
 // P3: a pending review runs in the space it was picked in, not the space shown at Run.
