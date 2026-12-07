@@ -53,9 +53,11 @@ git clone https://github.com/aNiBaL-Cx/herdr-cx-linked-changes ~/projects/herdr-
 ~/projects/herdr-cx-linked-changes/install.sh
 ```
 
-`install.sh` links `mods/linked-changes/` into `~/.config/herdr-app/mods/linked-changes`. If no layout uses the mod yet, it clones Herdr's `main` layout as `linked-changes`, points its Changes panel at the mod and shows it. Updates are a `git pull`.
+`install.sh` runs `herdr-app check` on the mod, then links `mods/linked-changes/` into `~/.config/herdr-app/mods/linked-changes` (`$HERDR_APP_HOME` if set). It refuses to replace a folder or link it didn't make, and a failed check installs nothing. Rerun it after moving the repository. Updates are a `git pull`. It has no copy mode; gallery installs copy the folder themselves.
 
 To use it in a layout of your own, set the Changes block's content to `"mod": "linked-changes"`.
+
+`install.sh --layout` also creates `~/.config/herdr-app/layouts/linked-changes.json`, a copy of Herdr's `main` layout with its Changes panel pointing at the mod. It does nothing if a layout already uses the mod or that file exists. It never switches layouts: show it with `herdr-app do layout.switch '{"name":"linked-changes"}'`. Unlike `layout.clone`, the copy starts with default layout options.
 
 ## Comparison modes
 
@@ -264,9 +266,9 @@ The panel watches each shown worktree's folder and refreshes after changes, at m
 ## Uninstall
 
 ```sh
-rm ~/.config/herdr-app/mods/linked-changes
+~/projects/herdr-cx-linked-changes/install.sh --uninstall   # removes the link, only if it points here
 herdr-app do layout.switch '{"name":"main"}'
-rm ~/.config/herdr-app/layouts/linked-changes.json   # if install.sh created it
+rm ~/.config/herdr-app/layouts/linked-changes.json   # if install.sh --layout created it
 rm -r ~/.config/herdr-app/data/linked-changes            # repository scopes, review actions
 ```
 
@@ -283,6 +285,7 @@ Config files stay in each worktree's git dir until the worktree is removed; dele
 
 ```sh
 node --test test/*.test.mjs
+sh test/install.test.sh     # install.sh cases with a fake herdr-app (also: SH=dash dash test/install.test.sh)
 ```
 
 The tests build throwaway repositories and worktrees in a temp folder and cover discovery, links, back-links, excludes, the three modes, bases and fallbacks, saving, repository scope (including the number of `git worktree list` runs), and review actions: argument splitting and placeholder expansion, the actions file, the built-in diff in all three modes in a worktree with spaces in its path, per-worktree bases, fetch and its failures, and missing programs. The UI has no automated tests.
