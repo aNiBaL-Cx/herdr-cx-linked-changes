@@ -1,0 +1,12 @@
+{
+  "name": "herdr-cx-linked-changes",
+  "private": true,
+  "type": "module",
+  "author": "aNiBaL-Cx",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --import ./tests/register.mjs --test \"tests/*.test.mjs\"",
+    "typecheck": "sh scripts/typecheck.sh"
+  }
+}

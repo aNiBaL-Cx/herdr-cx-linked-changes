@@ -26,7 +26,9 @@ A Changes panel for the side panel column that shows everything a feature change
 
 ## How it behaves
 
-- It follows the focused terminal's folder (`panes()[i].cwd`, else the space folder). The current worktree is always shown, plus:
+- It follows the focused terminal's folder (`context.js`, `locate`). First hit wins in the active space: the focused terminal (`panes()[i].cwd`, or a layout block's `focused().cwd`), remembered per space; with a mod pane focused, the remembered terminal, re-read from `panes()`; else the first terminal in the focused tab, then in any tab of the space; else `space.folder`, else home. `init` resolves too, because during `init` the terminal the pane was split from still has focus. `space.branch` is never read. A `cd` inside the shown worktree reloads nothing. A folder under its root is checked with `git rev-parse --show-toplevel` first: a nested worktree (`.worktrees/feat`) or a nested repository is another context. A probe answer that a newer context change overtook is dropped. A pending review opens its tab in the space it was picked in.
+- While Repository Scope, Edit Links or Review Actions is open, or a review waits to run, a new context does not close it: a `raised` row under the header says "New context: ~/path" in `blocked` with a **Switch** button. The panel switches when the form closes (Escape, Cancel, Save) or on Switch, which closes the form without saving. `render` only reads; the 500 ms timer detects the change.
+- The current worktree is always shown, plus:
   - worktrees of the other repositories in the folder holding the current repository's main checkout (`dirname` of `git rev-parse --git-common-dir`) that are on the same branch, unless that branch is `main`, `master` or `origin/HEAD`'s, or `HEAD` is detached;
   - paths in the current worktree's `links`;
   - worktrees whose own config links back to the current one;
@@ -45,7 +47,7 @@ A Changes panel for the side panel column that shows everything a feature change
 
 ## Built from
 
-- **Mod** `mods/linked-changes/`: `main.js` is the view; `git.js` holds all git and config logic with no Herdr imports, so `test/git.test.mjs` runs it under Node against throwaway repositories (`node --test test/*.test.mjs`). `mod.json` is `{ "place": "none" }`.
+- **Mod** `mods/linked-changes/`: `main.js` is the view; `git.js` holds all git and config logic with no Herdr imports, so `tests/git.test.mjs` runs it under Node against throwaway repositories (`npm test`). `mod.json` is `{ "place": "none" }`.
 - **Layout**: any layout whose Changes block has `"content": { "mod": "linked-changes" }`. `install.sh --layout` writes a copy of Herdr's `main` as `layouts/linked-changes.json` with the mod swapped in, only when no layout uses it yet; it never switches layouts.
 - **herdr**: `spaces`, `panes`, `focused`, `exec`, `run` (`tab.new`), `readTextFile`, `writeTextFile` (with `expected`), `watchFolder`, `theme`, `settings`, `window`, `home`, `appHome`.
 - **gpui-kit / gpui-base**: `View`, `div`, `v_flex`, `h_flex`, `Scrollbar`, `v_virtual_list` (the diff), `InputState` / `Input`, `Popup` (the ref suggestions and the Review menu), `tooltip`.
@@ -66,4 +68,4 @@ A Changes panel for the side panel column that shows everything a feature change
 ## Done when
 
 - `herdr-app check ~/.config/herdr-app/mods/linked-changes` passes and `herdr-app status` shows no errors after a layout switch.
-- `node --test test/*.test.mjs` passes.
+- `npm test` passes.

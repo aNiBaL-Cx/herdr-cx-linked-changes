@@ -1,7 +1,8 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup } from "gpui-base";
-import { spaces, panes, focused, exec, run, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
-import { collect, scan, fileDiff, readConfig, gitDirOf, save, resolve, tilde, basename, dirname, repositories, readScopes, scopeOf, saveScope, MODES, READ, CONFIG_FILE, readActions, saveActions, splitArgs, joinArgs, expand, reviewContext, scopeLine, diffCommand, hasCommand } from "./git.js";
+import { checking, spaces, panes, focused, exec, run, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
+import { locate } from "./context.js";
+import { info, collect, scan, fileDiff, readConfig, gitDirOf, save, resolve, tilde, basename, dirname, repositories, readScopes, scopeOf, saveScope, MODES, READ, CONFIG_FILE, readActions, saveActions, splitArgs, joinArgs, expand, reviewContext, scopeLine, diffCommand, hasCommand } from "./git.js";
 
 // Linked Changes: everything a feature changed, in the focused worktree and in the worktrees
 // linked to it, grouped by worktree, against each worktree's own base.
@@ -10,13 +11,9 @@ const MAX_FILES = 1000, MAX_LINES = 1500, MAX_LINE = 4000, MAX_COPY = 1 << 20;
 const MODE_LABELS = { all: "All", committed: "Committed", uncommitted: "Uncommitted" };
 const REASONS = { current: "Current", branch: "Same branch", link: "Manual link", backlink: "Back-link" };
 
-function location() {
-  const space = spaces().find((s) => s.active), f = focused();
-  const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
-  const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
-  return { cwd: pane?.cwd || f?.cwd || space?.folder, on };
-}
-const key = () => JSON.stringify(location());
+// A cd inside the same worktree changes the key but not what the panel shows (see refresh).
+const activeSpace = () => spaces().find((s) => s.active)?.id ?? null;
+const keyOf = (loc) => loc ? JSON.stringify([loc.cwd, loc.on]) : null;
 const ioFor = (on) => ({
   home: home(),
   exec: (cmd, args, cwd, timeout) => exec(cmd, args, { cwd, on, timeout }),
@@ -81,13 +78,25 @@ export default class LinkedChanges extends View {
   init(_props, cx) {
     this.mode = "all"; this.mode_ = "all"; this.collapsed = new Set();
     this.groups = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.actions = [];
+    // The last focused terminal per space. The refresh below resolves it already: during init the
+    // terminal this pane was split from still has focus.
+    this.last = new Map(); this.next = null;
+    // `herdr-app check` mounts the view only to see it render: no git, no watches, no timer.
+    if (checking()) return;
     this.refresh(cx);
     cx.timer.every(500, cx => this.tick(cx));
   }
 
+  // Cheap reads only, so render can call it to keep `last` current.
+  loc() { return locate({ spaces: spaces(), panes: panes(), focused: focused(), home: home() }, this.last); }
+
+  // An open form or a review waiting to run: a new context waits for it (see refresh).
+  busy() { return Boolean(this.editor || this.scopeEditor || this.actionsEditor || this.pending); }
+
   tick(cx) {
-    const ctx = this.ctx, now = Date.now();
-    if (key() !== ctx?.key) return this.refresh(cx);
+    const ctx = this.ctx, now = Date.now(), k = keyOf(this.loc());
+    if (k !== ctx?.key && !(this.busy() && k === keyOf(this.next))) return this.refresh(cx);
+    if (this.next && k === ctx?.key) { this.next = null; cx.notify(); }
     if (window()?.active === false || ctx.loading) return;
     if ((ctx.dirty && now - ctx.doneAt >= ctx.gap) || now >= ctx.pollAt) this.refresh(cx);
   }
@@ -109,15 +118,19 @@ export default class LinkedChanges extends View {
   get files() { return this.groups.flatMap((g) => g.files.map((f) => ({ ...f, root: g.root, group: g }))); }
 
   refresh(cx) {
-    const { cwd, on } = location(), next = key();
-    if (next !== this.ctx?.key) {
-      for (const w of this.ctx?.watches.values() ?? []) w?.cancel();
-      this.ctx = { key: next, on, watches: new Map(), doneAt: 0, gap: 2000, pollAt: 0, run: 0, cache: {} };
-      this.groups = []; this.open = null; this.closed = false; this.error = null; this.note = null; this.limited = 0;
-      this.closeEditor(); this.closeScope(); this.closeActions();
-      this.menu = null; this.pending = null; this.reviewError = null;
-      this.setLines([]);
+    const loc = this.loc(), next = keyOf(loc), old = this.ctx, root = old?.self?.root;
+    if (next !== old?.key) {
+      // The shown worktree's root: nothing to reload. A folder under it may be another worktree
+      // (`.worktrees/feat`) or a nested repository: git decides, one probe per key, and the old
+      // context keeps showing meanwhile.
+      if (old && loc.on === old.on && root && loc.cwd === root) old.key = next;
+      else if (old && loc.on === old.on && root && loc.cwd?.startsWith(root + "/")) {
+        if (this.probe?.key !== next) this.identify(loc, next, old, cx);
+        return;
+      } else this.change(loc, next);
     }
+    if (this.ctx.key === next) this.next = null;
+    const { cwd, on } = this.ctx;
     // Each refresh has a number; a slower earlier one (another mode, say) never lands over it.
     const ctx = this.ctx, run = ++ctx.run, mode = this.mode, started = Date.now();
     const stale = () => ctx !== this.ctx || run !== ctx.run;
@@ -164,6 +177,33 @@ export default class LinkedChanges extends View {
         }
         cx.notify();
       }
+    });
+  }
+
+  // Another worktree. Busy: keep the form and offer the switch instead.
+  change(loc, key) {
+    const old = this.ctx;
+    if (old && this.busy()) { this.next = loc; return; }
+    for (const w of old?.watches.values() ?? []) w?.cancel();
+    this.ctx = { key, cwd: loc.cwd, on: loc.on, watches: new Map(), doneAt: 0, gap: 2000, pollAt: 0, run: 0, cache: {} };
+    this.groups = []; this.open = null; this.closed = false; this.error = null; this.note = null; this.limited = 0;
+    this.closeEditor(); this.closeScope(); this.closeActions();
+    this.menu = null; this.pending = null; this.reviewError = null;
+    this.setLines([]);
+  }
+
+  // Asks git for the worktree root of `loc.cwd`, under the shown root. Same root: only the key
+  // changes. A result that a newer context change overtook is dropped; the next tick probes again.
+  identify(loc, key, old, cx) {
+    const probe = this.probe = { key };
+    cx.spawn(async (cx) => {
+      const self = await info(ioFor(loc.on), loc.cwd).catch(() => null);
+      if (this.probe !== probe) return;
+      this.probe = null;
+      if (this.ctx !== old || keyOf(this.loc()) !== key) return;
+      if (self?.root === old.self?.root) old.key = key;
+      else { this.change(loc, key); if (this.ctx === old) return cx.notify(); }
+      this.refresh(cx);
     });
   }
 
@@ -481,26 +521,27 @@ export default class LinkedChanges extends View {
 
   // A menu pick. The built-in diff opens at once; a configured command is shown first.
   review(g, action, cx) {
-    const ctx = this.ctx, mode = this.mode_;
+    const ctx = this.ctx, mode = this.mode_, space = activeSpace();
     this.menu = null; this.pending = null; this.reviewError = null; this.note = null;
     if (action.modes?.length && !action.modes.includes(mode)) {
       this.reviewError = `"${action.name}" reviews ${action.modes.map((m) => MODE_LABELS[m]).join(" or ")} only; the panel shows ${MODE_LABELS[mode]}. Switch mode to run it.`;
       return cx.notify();
     }
-    if (action.builtin) return this.launch(g, action, mode, cx);
+    if (action.builtin) return this.launch(g, action, mode, space, cx);
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         const { c, argv } = await this.plan(g, action, mode, false);
-        if (ctx === this.ctx) this.pending = { g, action, mode, c, argv };
+        if (ctx === this.ctx) this.pending = { g, action, mode, c, argv, space };
       } catch (e) { if (ctx === this.ctx) this.reviewError = `${action.name} · ${g.label}: ${e?.message ?? e}`; }
       cx.notify();
     });
   }
 
-  // Opens the review in a new tab of the shown space, in the worktree's folder. Nothing is
-  // sent to a terminal that already exists.
-  launch(g, action, mode, cx) {
+  // Opens the review in a new tab of `space`, the space it was picked in (a pending review keeps
+  // it while another space is shown), in the worktree's folder. Nothing is sent to a terminal
+  // that already exists.
+  launch(g, action, mode, space, cx) {
     const ctx = this.ctx;
     if (this.launching) return;
     this.launching = true; this.reviewError = null;
@@ -509,8 +550,7 @@ export default class LinkedChanges extends View {
       try {
         const { c, argv } = await this.plan(g, action, mode, Boolean(action.fetch));
         if (ctx !== this.ctx) return;
-        const space = spaces().find((s) => s.active);
-        run("tab.new", { name: `Review · ${g.label}`, folder: c.worktree, argv, ...(space ? { space: space.id } : {}) });
+        run("tab.new", { name: `Review · ${g.label}`, folder: c.worktree, argv, ...(space ? { space } : {}) });
         this.pending = null; this.note = `${action.name}: opened in a new tab · ${scopeLine(c)}`;
       } catch (e) { if (ctx === this.ctx) { this.note = null; this.reviewError = `${action.name} · ${g.label}: ${e?.message ?? e}`; } }
       finally { this.launching = false; cx.notify(); }
@@ -540,11 +580,11 @@ export default class LinkedChanges extends View {
   // The command about to run, where, and what it may not match. Shown before any configured
   // command starts.
   pendingView(t) {
-    const { g, action, mode, c, argv } = this.pending;
+    const { g, action, mode, c, argv, space } = this.pending;
     const line = (text, color = t.dim) => div().text_size(10).text_color(color).child(text);
     return v_flex().flex_none().px(12).py(8).gap(4).border_b(1).border_color(t.border).bg(t.raised)
       .child(div().text_size(12).font_semibold().child(`Review · ${action.name}`))
-      .child(line(`In ${tilde(c.worktree, home())} · new tab in this space`))
+      .child(line(`In ${tilde(c.worktree, home())} · new tab in ${space === activeSpace() ? "this space" : `space ${spaces().find((s) => s.id === space)?.name ?? space}`}`))
       .child(div().px(8).py(4).rounded(5).bg(t.background).font_family(settings().font_family ?? "JetBrains Mono").text_size(11).child(`$ ${joinArgs(argv)}`))
       .when(Boolean(action.fetch), (e) => e.child(line(`Fetches ${c.base} first; the merge base above is worked out again after the fetch.`)))
       .child(action.modes?.length
@@ -553,7 +593,7 @@ export default class LinkedChanges extends View {
       .child(line(AI_NOTICE))
       .child(h_flex().gap(8).pt(2).child(div().flex_1())
         .child(this.button("review-cancel", "Cancel", t, (cx) => { this.pending = null; cx.notify(); }))
-        .child(this.button("review-run", this.launching ? "Starting…" : "Run", t, (cx) => this.launch(g, action, mode, cx), true)));
+        .child(this.button("review-run", this.launching ? "Starting…" : "Run", t, (cx) => this.launch(g, action, mode, space, cx), true)));
   }
 
   // ---- Review actions editor ----
@@ -735,6 +775,18 @@ export default class LinkedChanges extends View {
         .child(this.button("links-save", editor.saving ? "Saving…" : "Save", t, (cx) => this.saveLinks(cx), true)));
   }
 
+  // A new context while busy: say so, and switch only on request or when the form closes.
+  nextView(t) {
+    const { cwd, on } = this.next;
+    return h_flex().id("next-context").flex_none().px(12).py(6).gap(8).items_center().border_b(1).border_color(t.border).bg(t.raised)
+      .child(div().flex_1().min_w(0).text_size(11).text_color(t.blocked).truncate()
+        .child(`New context: ${cwd ? tilde(cwd, home()) : "no folder"}${on ? ` on ${on}` : ""}`))
+      .child(this.button("next-switch", "Switch", t, (cx) => {
+        this.closeEditor(); this.closeScope(); this.closeActions(); this.pending = null;
+        this.refresh(cx);
+      }).tooltip("Close the open form without saving and follow the focused terminal"));
+  }
+
   gutter(size) { return Math.ceil(this.gutterChars * charWidth(size)) + 2; }
 
   diffRow({ kind, number, text }, t, size) {
@@ -818,7 +870,7 @@ export default class LinkedChanges extends View {
   }
 
   render(cx) {
-    if (key() !== this.ctx?.key) this.refresh(cx);
+    if (!checking()) this.loc(); // records the focused terminal; tick() follows a change
     const t = theme(), size = settings().font_size, files = this.files;
     const add = this.groups.reduce((n, g) => n + g.add, 0), del = this.groups.reduce((n, g) => n + g.del, 0);
     const total = this.groups.reduce((n, g) => n + g.total, 0);
@@ -839,6 +891,7 @@ export default class LinkedChanges extends View {
         .when(canEdit, (e) => e
           .child(this.button("scope-edit", "Repositories", t, (cx) => this.editScope(cx)))
           .child(this.button("links-edit", "Edit links", t, (cx) => this.editLinks(cx)))))
+      .when(Boolean(this.next), (el) => el.child(this.nextView(t)))
       .when(Boolean(actionsEditor), (el) => el.child(this.actionsView(t)))
       .when(Boolean(scopeEditor), (el) => el.child(this.scopeView(t)))
       .when(Boolean(linksEditor), (el) => el.child(this.linksView(t)))

@@ -1,0 +1,30 @@
+import { element } from "./gpui-kit.mjs";
+
+export const v_flex = () => element();
+export const h_flex = () => element();
+export const Scrollbar = { new: () => element(), vertical: () => element(), horizontal: () => element() };
+export const v_virtual_list = () => element();
+export const Popup = { new: () => element() };
+
+// A text input state: tests set its text with `set_value()` and fire events with `emit()`.
+export const inputs = [];
+export const InputState = {
+  new(opts = {}) {
+    let text = opts.value ?? "", released = false;
+    const handlers = {};
+    const live = () => { if (released) throw new Error("input used after release"); };
+    const i = {
+      opts, focused: false,
+      value: () => (live(), text),
+      set_value: (v) => { live(); text = v; },
+      on: (ev, fn) => { handlers[ev] = fn; return true; },
+      focus: () => { i.focused = true; },
+      release: () => { released = true; return true; },
+      get released() { return released; },
+      emit: (ev, cx) => handlers[ev]?.({}, cx),
+    };
+    inputs.push(i);
+    return i;
+  },
+};
+export const Input = { new: () => element() };

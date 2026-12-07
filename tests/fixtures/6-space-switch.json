@@ -1,0 +1,342 @@
+{
+  "scenario": "Switching spaces. A hidden pane copy keeps running and sees the other space as active. Coming back restores that space's last focused pane, a mod pane included.",
+  "steps": [
+    {
+      "step": "ctx-lab-2 created and shown",
+      "atInit": {
+        "focused": {
+          "space": "sp-lab",
+          "tab": "tb-lab",
+          "pane": "p-term-web",
+          "terminal": "t3b",
+          "shown": null,
+          "cwd": "/home/demo/projects/linked-changes-demo/shop/shop-web"
+        },
+        "space": {
+          "id": "sp-lab",
+          "name": "ctx-lab",
+          "folder": "/home/demo/projects/linked-changes-demo/shop/shop-web",
+          "machine": null,
+          "branch": "feat/discount-codes",
+          "tabs": [
+            "tb-lab"
+          ]
+        },
+        "panes": [
+          {
+            "pane": "p-term-web",
+            "terminal": "t3b",
+            "mod": null,
+            "tab": "tb-lab",
+            "name": null,
+            "cwd": "/home/demo/projects/linked-changes-demo/shop/shop-web",
+            "branch": "feat/discount-codes",
+            "focused": true
+          }
+        ]
+      },
+      "atFirstRender": {
+        "focused": {
+          "space": "sp-lab",
+          "tab": "tb-lab",
+          "pane": "p-probe",
+          "terminal": null,
+          "shown": null,
+          "cwd": null
+        },
+        "space": {
+          "id": "sp-lab",
+          "name": "ctx-lab",
+          "folder": "/home/demo/projects/linked-changes-demo/shop/shop-web",
+          "machine": null,
+          "branch": null,
+          "tabs": [
+            "tb-lab"
+          ]
+        },
+        "panes": [
+          {
+            "pane": "p-term-web",
+            "terminal": "t3b",
+            "mod": null,
+            "tab": "tb-lab",
+            "name": null,
+            "cwd": "/home/demo/projects/linked-changes-demo/shop/shop-web",
+            "branch": "feat/discount-codes",
+            "focused": false
+          },
+          {
+            "pane": "p-probe",
+            "terminal": null,
+            "mod": "cx-ctx-probe",
+            "tab": "tb-lab",
+            "name": null,
+            "focused": true
+          }
+        ]
+      },
+      "now": {
+        "focused": {
+          "space": "sp-lab2",
+          "tab": "tb-lab2",
+          "pane": "p-term-lab2",
+          "terminal": "t3f",
+          "shown": null,
+          "cwd": "/home/demo/projects/linked-changes-demo/shop/shop-api"
+        },
+        "space": {
+          "id": "sp-lab2",
+          "name": "ctx-lab-2",
+          "folder": "/home/demo/projects/linked-changes-demo/shop/shop-api",
+          "machine": null,
+          "branch": "feat/discount-codes",
+          "tabs": [
+            "tb-lab2"
+          ]
+        },
+        "panes": [
+          {
+            "pane": "p-term-lab2",
+            "terminal": "t3f",
+            "mod": null,
+            "tab": "tb-lab2",
+            "name": null,
+            "cwd": "/home/demo/projects/linked-changes-demo/shop/shop-api",
+            "branch": "feat/discount-codes",
+            "focused": true
+          }
+        ]
+      }
+    },
+    {
+      "step": "back to ctx-lab (terminal was focused)",
+      "atInit": {
+        "focused": {
+          "space": "sp-lab",
+          "tab": "tb-lab",
+          "pane": "p-term-web",
+          "terminal": "t3b",
+          "shown": null,
+          "cwd": "/home/demo/projects/linked-changes-demo/shop/shop-web"
+        },
+        "space": {
+          "id": "sp-lab",
+          "name": "ctx-lab",
+          "folder": "/home/demo/projects/linked-changes-demo/shop/shop-web",
+          "machine": null,
+          "branch": "feat/discount-codes",
+          "tabs": [
+            "tb-lab"
+          ]
+        },
+        "panes": [
+          {
+            "pane": "p-term-web",
+            "terminal": "t3b",
+            "mod": null,
+            "tab": "tb-lab",
+            "name": null,
+            "cwd": "/home/demo/projects/linked-changes-demo/shop/shop-web",
+            "branch": "feat/discount-codes",
+            "focused": true
+          }
+        ]
+      },
+      "atFirstRender": {
+        "focused": {
+          "space": "sp-lab",
+          "tab": "tb-lab",
+          "pane": "p-probe",
+          "terminal": null,
+          "shown": null,
+          "cwd": null
+        },
+        "space": {
+          "id": "sp-lab",
+          "name": "ctx-lab",
+          "folder": "/home/demo/projects/linked-changes-demo/shop/shop-web",
+          "machine": null,
+          "branch": null,
+          "tabs": [
+            "tb-lab"
+          ]
+        },
+        "panes": [
+          {
+            "pane": "p-term-web",
+            "terminal": "t3b",
+            "mod": null,
+            "tab": "tb-lab",
+            "name": null,
+            "cwd": "/home/demo/projects/linked-changes-demo/shop/shop-web",
+            "branch": "feat/discount-codes",
+            "focused": false
+          },
+          {
+            "pane": "p-probe",
+            "terminal": null,
+            "mod": "cx-ctx-probe",
+            "tab": "tb-lab",
+            "name": null,
+            "focused": true
+          }
+        ]
+      },
+      "now": {
+        "focused": {
+          "space": "sp-lab",
+          "tab": "tb-lab",
+          "pane": "p-term-web",
+          "terminal": "t3b",
+          "shown": null,
+          "cwd": "/home/demo/projects/linked-changes-demo/shop/shop-web"
+        },
+        "space": {
+          "id": "sp-lab",
+          "name": "ctx-lab",
+          "folder": "/home/demo/projects/linked-changes-demo/shop/shop-web",
+          "machine": null,
+          "branch": "feat/discount-codes",
+          "tabs": [
+            "tb-lab"
+          ]
+        },
+        "panes": [
+          {
+            "pane": "p-term-web",
+            "terminal": "t3b",
+            "mod": null,
+            "tab": "tb-lab",
+            "name": null,
+            "cwd": "/home/demo/projects/linked-changes-demo/shop/shop-web",
+            "branch": "feat/discount-codes",
+            "focused": true
+          },
+          {
+            "pane": "p-probe",
+            "terminal": null,
+            "mod": "cx-ctx-probe",
+            "tab": "tb-lab",
+            "name": null,
+            "focused": false
+          }
+        ]
+      }
+    },
+    {
+      "step": "back to ctx-lab after leaving with the mod pane focused",
+      "atInit": {
+        "focused": {
+          "space": "sp-lab",
+          "tab": "tb-lab",
+          "pane": "p-term-web",
+          "terminal": "t3b",
+          "shown": null,
+          "cwd": "/home/demo/projects/linked-changes-demo/shop/shop-web"
+        },
+        "space": {
+          "id": "sp-lab",
+          "name": "ctx-lab",
+          "folder": "/home/demo/projects/linked-changes-demo/shop/shop-web",
+          "machine": null,
+          "branch": "feat/discount-codes",
+          "tabs": [
+            "tb-lab"
+          ]
+        },
+        "panes": [
+          {
+            "pane": "p-term-web",
+            "terminal": "t3b",
+            "mod": null,
+            "tab": "tb-lab",
+            "name": null,
+            "cwd": "/home/demo/projects/linked-changes-demo/shop/shop-web",
+            "branch": "feat/discount-codes",
+            "focused": true
+          }
+        ]
+      },
+      "atFirstRender": {
+        "focused": {
+          "space": "sp-lab",
+          "tab": "tb-lab",
+          "pane": "p-probe",
+          "terminal": null,
+          "shown": null,
+          "cwd": null
+        },
+        "space": {
+          "id": "sp-lab",
+          "name": "ctx-lab",
+          "folder": "/home/demo/projects/linked-changes-demo/shop/shop-web",
+          "machine": null,
+          "branch": null,
+          "tabs": [
+            "tb-lab"
+          ]
+        },
+        "panes": [
+          {
+            "pane": "p-term-web",
+            "terminal": "t3b",
+            "mod": null,
+            "tab": "tb-lab",
+            "name": null,
+            "cwd": "/home/demo/projects/linked-changes-demo/shop/shop-web",
+            "branch": "feat/discount-codes",
+            "focused": false
+          },
+          {
+            "pane": "p-probe",
+            "terminal": null,
+            "mod": "cx-ctx-probe",
+            "tab": "tb-lab",
+            "name": null,
+            "focused": true
+          }
+        ]
+      },
+      "now": {
+        "focused": {
+          "space": "sp-lab",
+          "tab": "tb-lab",
+          "pane": "p-probe",
+          "terminal": null,
+          "shown": null,
+          "cwd": null
+        },
+        "space": {
+          "id": "sp-lab",
+          "name": "ctx-lab",
+          "folder": "/home/demo/projects/linked-changes-demo/shop/shop-web",
+          "machine": null,
+          "branch": null,
+          "tabs": [
+            "tb-lab"
+          ]
+        },
+        "panes": [
+          {
+            "pane": "p-term-web",
+            "terminal": "t3b",
+            "mod": null,
+            "tab": "tb-lab",
+            "name": null,
+            "cwd": "/home/demo/projects/linked-changes-demo/shop/shop-web",
+            "branch": "feat/discount-codes",
+            "focused": false
+          },
+          {
+            "pane": "p-probe",
+            "terminal": null,
+            "mod": "cx-ctx-probe",
+            "tab": "tb-lab",
+            "name": null,
+            "focused": true
+          }
+        ]
+      }
+    }
+  ]
+}

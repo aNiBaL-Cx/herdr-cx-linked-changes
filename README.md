@@ -73,7 +73,11 @@ Each mode shows the **net** difference between two states, not a history. A chan
 
 ## Which worktrees are shown
 
-The worktree of the focused terminal (**Current**), plus:
+The worktree of the focused terminal (**Current**). Clicking into the panel or another mod pane keeps the last terminal you used in that space, and each space remembers its own. When no terminal has had focus yet, it uses a terminal in the current tab, then the space's folder. A `cd` inside the same worktree changes nothing; a worktree nested in its folder (say `.worktrees/feat`) counts as another one.
+
+While Repository Scope, Edit links or Review Actions is open, or a review waits for Run, a new context never closes it. A line under the header shows **New context: ~/path** with a **Switch** button. The panel follows the terminal when you close the form (Escape, Cancel or Save) or click Switch, which closes the form without saving.
+
+Shown worktrees: the current one, plus:
 
 1. **Same branch.** Worktrees of the other repositories in the folder that holds the current repository's main checkout, when they are on the same branch. With `~/code/api` and `~/code/web`, a worktree of `api` on `feat/login` shows `web`'s worktree on `feat/login`, wherever that worktree lives. Nothing matches on the default branch (`main`, `master` or `origin/HEAD`) or on a detached `HEAD`.
 2. **Manual link.** Paths listed in the current worktree's config.
@@ -284,8 +288,13 @@ Config files stay in each worktree's git dir until the worktree is removed; dele
 ## Development
 
 ```sh
-node --test test/*.test.mjs
-sh test/install.test.sh     # install.sh cases with a fake herdr-app (also: SH=dash dash test/install.test.sh)
+npm test            # tests/*.test.mjs, Node 22 or newer, no dependencies
+sh tests/install.test.sh   # install.sh cases with a fake herdr-app (also: SH=dash dash tests/install.test.sh)
+npm run typecheck   # local only
 ```
 
-The tests build throwaway repositories and worktrees in a temp folder and cover discovery, links, back-links, excludes, the three modes, bases and fallbacks, saving, repository scope (including the number of `git worktree list` runs), and review actions: argument splitting and placeholder expansion, the actions file, the built-in diff in all three modes in a worktree with spaces in its path, per-worktree bases, fetch and its failures, and missing programs. The UI has no automated tests.
+Tested with Herdr 0.1.20.
+
+`npm run typecheck` needs Herdr installed and network access for `npx`. It copies `herdr.d.ts` and `gpui-kit.d.ts` from `${HERDR_APP_HOME:-$HOME/.config/herdr-app}` into `mods/linked-changes/` (gitignored) and runs `tsc` 5 with `--strict false`. CI does not run it, because the declaration files are not in this repository..
+
+The tests build throwaway repositories and worktrees in a temp folder and cover discovery, links, back-links, excludes, the three modes, bases and fallbacks, saving, repository scope (including the number of `git worktree list` runs), and review actions: argument splitting and placeholder expansion, the actions file, the built-in diff in all three modes in a worktree with spaces in its path, per-worktree bases, fetch and its failures, and missing programs. `tests/context.test.mjs` runs the context resolver on sanitised `focused()`/`panes()`/`spaces()` snapshots from a live Herdr (`tests/fixtures`). `tests/view.test.mjs` drives the view through mocked `herdr`, `gpui-kit` and `gpui-base` modules (`tests/mocks`): mounting, the three editors and Escape, the `checking()` guard, and what a context change does to an open form. It does not exercise real GPUI rendering or native key delivery, so check those by hand in Herdr.

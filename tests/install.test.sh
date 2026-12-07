@@ -1,6 +1,6 @@
 #!/bin/sh
 # Regression tests for install.sh, against a throwaway Herdr home and a fake herdr-app.
-# Run: sh test/install.test.sh   (SH=dash sh test/install.test.sh runs install.sh under dash)
+# Run: sh tests/install.test.sh   (SH=dash sh tests/install.test.sh runs install.sh under dash)
 set -u
 id=linked-changes
 root=$(cd "$(dirname "$0")/.." && pwd -P)
