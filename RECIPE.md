@@ -45,7 +45,7 @@ A Changes panel for the side panel column that shows everything a feature change
 
 ## Built from
 
-- **Mod** `mods/linked-changes/`: `main.js` is the view; `git.js` holds all git and config logic with no Herdr imports, so `test/git.test.mjs` runs it under Node against throwaway repositories (`node --test test/*.test.mjs`). `mod.json` is `{ "place": "none" }`.
+- **Mod** `mods/linked-changes/`: `main.js` is the view; `git.js` holds all git and config logic with no Herdr imports, so `tests/git.test.mjs` runs it under Node against throwaway repositories (`npm test`). `mod.json` is `{ "place": "none" }`.
 - **Layout**: any layout whose Changes block has `"content": { "mod": "linked-changes" }`. `install.sh` clones Herdr's `main` as `linked-changes` and swaps the mod in when no layout uses it yet.
 - **herdr**: `spaces`, `panes`, `focused`, `exec`, `run` (`tab.new`), `readTextFile`, `writeTextFile` (with `expected`), `watchFolder`, `theme`, `settings`, `window`, `home`, `appHome`.
 - **gpui-kit / gpui-base**: `View`, `div`, `v_flex`, `h_flex`, `Scrollbar`, `v_virtual_list` (the diff), `InputState` / `Input`, `Popup` (the ref suggestions and the Review menu), `tooltip`.
@@ -66,4 +66,4 @@ A Changes panel for the side panel column that shows everything a feature change
 ## Done when
 
 - `herdr-app check ~/.config/herdr-app/mods/linked-changes` passes and `herdr-app status` shows no errors after a layout switch.
-- `node --test test/*.test.mjs` passes.
+- `npm test` passes.
