@@ -4,6 +4,8 @@
 
 A feature-centric, cross-repository changes panel for [Herdr](https://herdr.dev).
 
+![Linked Changes: one feature across three repositories, switching modes, a new file and a commit showing up live, and Edit links](docs/demo.gif)
+
 ## The problem
 
 A Changes panel usually shows one repository: the one the focused terminal is in. It often shows only uncommitted edits.
@@ -104,6 +106,8 @@ The scope lives outside every repository, in Herdr's data folder:
 Paths are the absolute paths git reports, so the same folder reached through a relative path or a trailing slash maps to one entry. A folder reached through two different symlinks can map to two. Save refuses a file that is not valid JSON or changed since the editor opened; an invalid file is reported in the panel, and discovery then looks at every repository until it is fixed. On a remote machine the scope is not used.
 
 ## Edit links
+
+![Edit links](docs/edit-links.png)
 
 **Edit links** in the panel header opens the editor:
 
