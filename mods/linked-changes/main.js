@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup } from "gpui-base";
-import { spaces, panes, focused, exec, run, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
+import { checking, spaces, panes, focused, exec, run, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
 import { collect, scan, fileDiff, readConfig, gitDirOf, save, resolve, tilde, basename, dirname, repositories, readScopes, scopeOf, saveScope, MODES, READ, CONFIG_FILE, readActions, saveActions, splitArgs, joinArgs, expand, reviewContext, scopeLine, diffCommand, hasCommand } from "./git.js";
 
 // Linked Changes: everything a feature changed, in the focused worktree and in the worktrees
@@ -81,6 +81,8 @@ export default class LinkedChanges extends View {
   init(_props, cx) {
     this.mode = "all"; this.mode_ = "all"; this.collapsed = new Set();
     this.groups = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.actions = [];
+    // `herdr-app check` mounts the view only to see it render: no git, no watches, no timer.
+    if (checking()) return;
     this.refresh(cx);
     cx.timer.every(500, cx => this.tick(cx));
   }
@@ -818,7 +820,7 @@ export default class LinkedChanges extends View {
   }
 
   render(cx) {
-    if (key() !== this.ctx?.key) this.refresh(cx);
+    if (!checking() && key() !== this.ctx?.key) this.refresh(cx);
     const t = theme(), size = settings().font_size, files = this.files;
     const add = this.groups.reduce((n, g) => n + g.add, 0), del = this.groups.reduce((n, g) => n + g.del, 0);
     const total = this.groups.reduce((n, g) => n + g.total, 0);
