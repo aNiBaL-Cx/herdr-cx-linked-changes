@@ -282,7 +282,12 @@ Config files stay in each worktree's git dir until the worktree is removed; dele
 ## Development
 
 ```sh
-node --test test/*.test.mjs
+npm test            # tests/*.test.mjs, Node 22 or newer, no dependencies
+npm run typecheck   # local only
 ```
 
-The tests build throwaway repositories and worktrees in a temp folder and cover discovery, links, back-links, excludes, the three modes, bases and fallbacks, saving, repository scope (including the number of `git worktree list` runs), and review actions: argument splitting and placeholder expansion, the actions file, the built-in diff in all three modes in a worktree with spaces in its path, per-worktree bases, fetch and its failures, and missing programs. The UI has no automated tests.
+Tested with Herdr 0.1.20.
+
+`npm run typecheck` needs Herdr installed and network access for `npx`. It copies `herdr.d.ts` and `gpui-kit.d.ts` from `${HERDR_APP_HOME:-$HOME/.config/herdr-app}` into `mods/linked-changes/` (gitignored) and runs `tsc` 5 with `--strict false`. CI does not run it, because the declaration files are not in this repository..
+
+The tests build throwaway repositories and worktrees in a temp folder and cover discovery, links, back-links, excludes, the three modes, bases and fallbacks, saving, repository scope (including the number of `git worktree list` runs), and review actions: argument splitting and placeholder expansion, the actions file, the built-in diff in all three modes in a worktree with spaces in its path, per-worktree bases, fetch and its failures, and missing programs. `tests/view.test.mjs` drives the view through mocked `herdr`, `gpui-kit` and `gpui-base` modules (`tests/mocks`): mounting, the three editors and Escape, and the `checking()` guard. It does not exercise real GPUI rendering or native key delivery, so check those by hand in Herdr.

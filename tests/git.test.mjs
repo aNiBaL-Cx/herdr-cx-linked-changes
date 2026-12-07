@@ -1,5 +1,5 @@
 // Git comparison semantics, against throwaway repositories in a temp folder.
-// Run: node --test test/
+// Run: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
