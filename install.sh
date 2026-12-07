@@ -13,27 +13,33 @@ src="$repo/mods/$id"
 dst="$app/mods/$id"
 layouts="$app/layouts"
 current=$(readlink "$dst" 2>/dev/null || true)
+# Physical path behind the link, so a link made through a symlinked path to this repository still counts as ours.
+own=$(cd -P "$dst" 2>/dev/null && pwd -P || true)
+tmp=
+trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
 
 die() { echo "$*" >&2; exit 1; }
 
+usage() { echo "usage: $0 [--layout | --uninstall]" >&2; exit 2; }
+[ $# -le 1 ] || usage
 layout=no
 case "${1:-}" in
   "") ;;
   --layout) layout=yes ;;
   --uninstall)
-    if [ -L "$dst" ] && [ "$current" = "$src" ]; then rm "$dst"; echo "removed $dst"
+    if [ -L "$dst" ] && [ "$own" = "$src" ]; then rm "$dst"; echo "removed $dst"
     elif [ -e "$dst" ] || [ -L "$dst" ]; then die "left $dst alone: it isn't this repository's link"
     else echo "nothing to remove at $dst"; fi
     echo "Not touched: layouts and $app/data/$id (repository scopes, review actions). See the README to remove them."
     exit 0;;
-  *) echo "usage: $0 [--layout | --uninstall]" >&2; exit 2;;
+  *) usage;;
 esac
 
 [ -d "$src" ] || die "$src is missing: run install.sh from a full clone. Nothing installed."
 
 # A link to somewhere that no longer exists (a moved or renamed repository) is replaced.
 if [ -L "$dst" ]; then
-  if [ "$current" != "$src" ] && [ -e "$dst" ]; then
+  if [ "$own" != "$src" ] && [ -e "$dst" ]; then
     die "$dst links to $current, not to this repository. Remove that link first if you want this one."
   fi
 elif [ -e "$dst" ]; then
@@ -49,7 +55,7 @@ fi
 # Herdr reloads a mod when mods/<id> itself changes, not when files behind a link change,
 # so a rerun recreates our own link: that is how you reload after editing.
 mkdir -p "$app/mods"
-if [ "$current" = "$src" ]; then rm "$dst"; ln -s "$src" "$dst"; echo "relinked $dst -> $src (open panels reload)"
+if [ -L "$dst" ] && [ "$own" = "$src" ]; then rm "$dst"; ln -s "$src" "$dst"; echo "relinked $dst -> $src (open panels reload)"
 else
   if [ -L "$dst" ]; then rm "$dst"; echo "replaced a broken link to $current"; fi
   ln -s "$src" "$dst"
@@ -69,6 +75,7 @@ elif ! grep -qE "${uses}changes\"" "$layouts/main.json" 2>/dev/null; then
   echo "No Changes panel found in $layouts/main.json: no layout created. $manual"
 else
   # A new file, written aside and moved in, so Herdr never reads half a layout. The shown layout stays as it is.
+  # The EXIT trap removes the temp file if sed or mv fails.
   tmp="$app/.$id-layout.$$"
   sed -E "s/(${uses})changes\"/\\1$id\"/" "$layouts/main.json" > "$tmp"
   mv "$tmp" "$layouts/$id.json"

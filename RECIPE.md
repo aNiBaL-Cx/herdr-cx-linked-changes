@@ -68,4 +68,4 @@ A Changes panel for the side panel column that shows everything a feature change
 ## Done when
 
 - `herdr-app check ~/.config/herdr-app/mods/linked-changes` passes and `herdr-app status` shows no errors after a layout switch.
-- `npm test` passes.
+- `npm test` and `sh tests/install.test.sh` pass.

@@ -20,7 +20,7 @@ fails=0
 
 # Fresh repository copy and Herdr home for each case.
 setup() {
-  rm -rf "$tmp/repo" "$tmp/app" "$tmp/other" "$tmp/log"
+  rm -rf "$tmp/repo" "$tmp/alias" "$tmp/app" "$tmp/other" "$tmp/log"
   mkdir -p "$tmp/repo/mods" "$tmp/app/layouts" "$tmp/app/mods" "$tmp/other"
   cp "$root/install.sh" "$tmp/repo/"
   cp -R "$root/mods/$id" "$tmp/repo/mods/"
@@ -83,6 +83,16 @@ check "uninstall leaves a real folder" '[ $code != 0 ] && [ "$(ls -A "$dst")" = 
 
 setup; run --bogus
 check "unknown option refused" '[ $code = 2 ] && absent'
+run foo
+check "unknown argument refused" '[ $code = 2 ] && absent && echo "$out" | grep -q usage'
+run --layout extra
+check "extra argument refused" '[ $code = 2 ] && absent && [ ! -e "$tmp/app/layouts/$id.json" ] && echo "$out" | grep -q usage'
+
+# A link made through a symlinked path to the repository is still ours.
+setup; ln -s "$tmp/repo" "$tmp/alias"; ln -s "$tmp/alias/mods/$id" "$dst"; run
+check "link through a symlinked repo path is relinked" '[ $code = 0 ] && link_is "$src" && echo "$out" | grep -q relinked'
+setup; ln -s "$tmp/repo" "$tmp/alias"; ln -s "$tmp/alias/mods/$id" "$dst"; run --uninstall
+check "uninstall removes a link through a symlinked repo path" '[ $code = 0 ] && absent'
 
 # --layout: creates a new file only, never switches, never aborts.
 lay="$tmp/app/layouts/$id.json"
@@ -102,6 +112,10 @@ check "--layout keeps an unrelated $id.json and continues" '[ $code = 0 ] && lin
 
 setup; echo '{ "id": "root" }' > "$tmp/app/layouts/main.json"; before=$(sum); run --layout
 check "--layout without a Changes panel creates nothing" '[ $code = 0 ] && [ ! -e "$lay" ] && [ "$before" = "$(sum)" ]'
+
+setup; mkdir "$tmp/failbin"; printf '#!/bin/sh\nexit 1\n' > "$tmp/failbin/mv"; chmod +x "$tmp/failbin/mv"
+before=$(sum); RUN_PATH="$tmp/failbin:$tmp/bin:$base_path"; run --layout; unset RUN_PATH; rm -r "$tmp/failbin"
+check "--layout with a failing mv leaves no temp file" '[ $code != 0 ] && [ ! -e "$lay" ] && [ -z "$(ls -A "$tmp/app" | grep "^\.")" ] && [ "$before" = "$(sum)" ]'
 
 setup; FAKE_CHECK_EXIT=1; export FAKE_CHECK_EXIT; before=$(sum); run --layout; unset FAKE_CHECK_EXIT
 check "--layout with a failing check creates nothing" '[ $code != 0 ] && absent && [ "$before" = "$(sum)" ]'

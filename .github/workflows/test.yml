@@ -14,3 +14,10 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: npm test
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y dash
+      - run: sh tests/install.test.sh
+      - run: SH=dash dash tests/install.test.sh
