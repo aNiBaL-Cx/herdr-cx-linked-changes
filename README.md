@@ -53,7 +53,7 @@ git clone https://github.com/aNiBaL-Cx/cx-herdr-linked-changes ~/projects/cx-her
 ~/projects/cx-herdr-linked-changes/install.sh
 ```
 
-`install.sh` links `mod/` into `~/.config/herdr-app/mods/linked-changes`. If no layout uses the mod yet, it clones Herdr's `main` layout as `linked-changes`, points its Changes panel at the mod and shows it. Updates are a `git pull`.
+`install.sh` links `mods/linked-changes/` into `~/.config/herdr-app/mods/linked-changes`. If no layout uses the mod yet, it clones Herdr's `main` layout as `linked-changes`, points its Changes panel at the mod and shows it. Updates are a `git pull`.
 
 To use it in a layout of your own, set the Changes block's content to `"mod": "linked-changes"`.
 

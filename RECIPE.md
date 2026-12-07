@@ -45,10 +45,10 @@ A Changes panel for the side panel column that shows everything a feature change
 
 ## Built from
 
-- **Mod** `mod/` (installed as `mods/linked-changes/`): `main.js` is the view; `git.js` holds all git and config logic with no Herdr imports, so `test/git.test.mjs` runs it under Node against throwaway repositories (`node --test test/*.test.mjs`). `mod.json` is `{ "place": "none" }`.
+- **Mod** `mods/linked-changes/`: `main.js` is the view; `git.js` holds all git and config logic with no Herdr imports, so `test/git.test.mjs` runs it under Node against throwaway repositories (`node --test test/*.test.mjs`). `mod.json` is `{ "place": "none" }`.
 - **Layout**: any layout whose Changes block has `"content": { "mod": "linked-changes" }`. `install.sh` clones Herdr's `main` as `linked-changes` and swaps the mod in when no layout uses it yet.
 - **herdr**: `spaces`, `panes`, `focused`, `exec`, `run` (`tab.new`), `readTextFile`, `writeTextFile` (with `expected`), `watchFolder`, `theme`, `settings`, `window`, `home`, `appHome`.
-- **gpui-kit / gpui-base**: `View`, `div`, `v_flex`, `h_flex`, `Scrollbar`, `v_virtual_list` (the diff), `InputState` / `Input`, `Popup` (the ref suggestions), `tooltip`.
+- **gpui-kit / gpui-base**: `View`, `div`, `v_flex`, `h_flex`, `Scrollbar`, `v_virtual_list` (the diff), `InputState` / `Input`, `Popup` (the ref suggestions and the Review menu), `tooltip`.
 - **Programs**: `git` (`rev-parse`, `worktree list`, `branch`, `symbolic-ref`, `merge-base`, `diff`, `ls-files`, `for-each-ref`, and `fetch` only for an action that asks), `sh` (listing the parent folder, the built-in diff, `command -v`), `mkdir` (the scope file's folder).
 
 ## Watch out
@@ -59,6 +59,9 @@ A Changes panel for the side panel column that shows everything a feature change
 - Renames show as a deletion and an addition (`--no-renames`).
 - Saving across worktrees is one file at a time, not atomic; the error names files already written.
 - A repository whose main checkout lives outside the parent folder isn't discovered, even if a worktree of it sits inside.
+- Review covers one worktree at a time; Copy diff is the way to hand over every linked worktree together.
+- Herdr checks a configured executable with its own `PATH`, which can be shorter than the interactive shell's: give the absolute path when `command -v` fails.
+- The panel's keys arrive only while an editor field has focus, so Escape cancels an editor only from a field and terminals keep their Escape.
 
 ## Done when
 

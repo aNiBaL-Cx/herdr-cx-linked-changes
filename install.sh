@@ -4,7 +4,7 @@ set -e
 repo=$(cd "$(dirname "$0")" && pwd)
 app="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 mkdir -p "$app/mods"
-ln -sfn "$repo/mod" "$app/mods/linked-changes"
+ln -sfn "$repo/mods/linked-changes" "$app/mods/linked-changes"
 echo "linked $app/mods/linked-changes"
 
 # Any layout already using the mod is kept. Otherwise clone Herdr's main layout and

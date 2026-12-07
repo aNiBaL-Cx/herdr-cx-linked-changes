@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collect, scan, resolveBase, fileDiff, readConfig, gitDirOf, save, repositories, readScopes, scopeOf, saveScope, CONFIG_FILE, splitArgs, joinArgs, expand, checkAction, readActions, saveActions, fetchBase, reviewContext, scopeLine, diffCommand, hasCommand } from "../mod/git.js";
+import { collect, scan, resolveBase, fileDiff, readConfig, gitDirOf, save, repositories, readScopes, scopeOf, saveScope, CONFIG_FILE, splitArgs, joinArgs, expand, checkAction, readActions, saveActions, fetchBase, reviewContext, scopeLine, diffCommand, hasCommand } from "../mods/linked-changes/git.js";
 
 const home = realpathSync(tmpdir());
 const io = {
