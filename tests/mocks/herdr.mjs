@@ -44,5 +44,15 @@ function watch(dir) {
   H.watches.push(w);
   return w;
 }
-export const theme = () => new Proxy({}, { get: () => "#888888" });
+// Strict: a color name outside AGENTS.md's theme() list throws, so a typo can't pass as a color.
+const COLORS = new Set(["background", "canvas", "chrome", "surface", "popover", "raised", "hover", "selected", "border",
+  "input", "foreground", "muted", "dim", "accent", "accent_foreground", "solid", "solid_foreground", "selection",
+  "working", "blocked", "done", "idle", "unknown", ...Array.from({ length: 16 }, (_, i) => `ansi${i}`)]);
+export const theme = () => new Proxy({}, {
+  get(_t, name) {
+    if (typeof name !== "string") return undefined;
+    if (!COLORS.has(name)) throw new Error(`theme() has no color "${name}"`);
+    return "#888888";
+  },
+});
 export const settings = () => ({ font_family: "Mono", font_size: 13 });
