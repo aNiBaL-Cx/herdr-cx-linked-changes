@@ -71,7 +71,7 @@ Each mode shows the **net** difference between two states, not a history. A chan
 
 ## Which worktrees are shown
 
-The worktree of the focused terminal (**Current**). Clicking into the panel or another mod pane keeps the last terminal you used in that space, and each space remembers its own. When no terminal has had focus yet, it uses a terminal in the current tab, then the space's folder. A `cd` inside the same worktree changes nothing.
+The worktree of the focused terminal (**Current**). Clicking into the panel or another mod pane keeps the last terminal you used in that space, and each space remembers its own. When no terminal has had focus yet, it uses a terminal in the current tab, then the space's folder. A `cd` inside the same worktree changes nothing; a worktree nested in its folder (say `.worktrees/feat`) counts as another one.
 
 While Repository Scope, Edit links or Review Actions is open, or a review waits for Run, a new context never closes it. A line under the header shows **New context: ~/path** with a **Switch** button. The panel follows the terminal when you close the form (Escape, Cancel or Save) or click Switch, which closes the form without saving.
 

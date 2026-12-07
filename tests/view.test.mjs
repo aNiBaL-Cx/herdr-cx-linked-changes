@@ -260,3 +260,163 @@ test("render with a changed context starts no git", async () => {
   render(view);
   assert.equal(H.execCalls, calls);
 });
+
+// R2: the worktree is git's, not a path prefix. `app/.worktrees/feat` is a worktree nested under
+// `app`'s root; `app-a` and `app-b` are sibling worktrees of `app`.
+function worktrees(app) {
+  const feat = join(app, ".worktrees", "feat"), a = join(app, "..", "app-a"), b = join(app, "..", "app-b");
+  sh(app, "worktree", "add", "-q", "-b", "feat", feat);
+  sh(app, "worktree", "add", "-q", "-b", "a", a);
+  sh(app, "worktree", "add", "-q", "-b", "b", b);
+  mkdirSync(join(app, "sub")); mkdirSync(join(feat, "sub"));
+  return { feat, a: realpathSync(a), b: realpathSync(b) };
+}
+// Moves the focused terminal and lets the panel settle, a git probe included.
+async function cd(view, app, cwd) {
+  withTerminal(app, cwd);
+  cx.timers[0].fn(cx);
+  await until(() => !view.probe && !view.ctx.loading, "settle");
+}
+async function mountIn(app, cwd) {
+  withTerminal(app, cwd);
+  const view = new LinkedChanges();
+  view.init({}, cx);
+  await until(() => view.ctx.self && !view.ctx.loading, "first load");
+  return view;
+}
+// Holds the first exec whose args match until release(); `done` once that exec has finished.
+function hold(match) {
+  const real = H.exec, gate = { hit: false, done: false };
+  const open = new Promise((r) => { gate.release = r; });
+  H.exec = async (cmd, args, opts) => {
+    if (gate.hit || !match(args, opts)) return real(cmd, args, opts);
+    gate.hit = true; await open;
+    try { return await real(cmd, args, opts); } finally { gate.done = true; }
+  };
+  return gate;
+}
+const probing = (path) => (args) => args[1] === path && args.includes("--show-toplevel");
+
+test("root to a nested worktree, and back, resets to the new worktree each time", async () => {
+  const { app } = workspace();
+  const { feat } = worktrees(app);
+  const view = await mountIn(app, app);
+  const first = view.ctx;
+  await cd(view, app, feat);
+  assert.notEqual(view.ctx, first);
+  assert.equal(view.ctx.self.root, feat);
+  const nested = view.ctx;
+  await cd(view, app, join(feat, "sub"));
+  assert.equal(view.ctx, nested, "cd inside the nested worktree keeps it");
+  await cd(view, app, app);
+  assert.notEqual(view.ctx, nested);
+  assert.equal(view.ctx.self.root, app);
+});
+
+test("nested worktree to its root's subfolder resets", async () => {
+  const { app } = workspace();
+  const { feat } = worktrees(app);
+  const view = await mountIn(app, feat);
+  await cd(view, app, join(app, "sub"));
+  assert.equal(view.ctx.self.root, app);
+});
+
+test("sibling worktrees and separate repositories reset", async () => {
+  const { dir, app } = workspace();
+  const { a, b } = worktrees(app);
+  const view = await mountIn(app, a);
+  await cd(view, app, b);
+  assert.equal(view.ctx.self.root, b);
+  const other = join(dir, "code", "other");
+  await cd(view, app, other);
+  assert.equal(view.ctx.self.root, other);
+});
+
+test("a cd inside the root worktree probes git and keeps the panel", async () => {
+  const { app } = workspace();
+  worktrees(app);
+  const view = await mountIn(app, app);
+  const ctx = view.ctx, open = view.open;
+  await cd(view, app, join(app, "sub"));
+  assert.equal(view.ctx, ctx);
+  assert.equal(view.open, open);
+  assert.equal(view.ctx.key, JSON.stringify([join(app, "sub"), null]));
+});
+
+test("a nested worktree with each form open keeps the form and shows the notice", async () => {
+  const forms = {
+    scope: async (view) => { await click(view, "scope-edit"); await until(() => view.scopeEditor, "scope"); return () => view.scopeEditor; },
+    links: async (view) => { await click(view, "links-edit"); await until(() => view.editor, "links"); return () => view.editor; },
+    actions: async (view) => { view.editActions(cx); await until(() => view.actionsEditor, "actions"); return () => view.actionsEditor; },
+    pending: async (view) => { view.pending = { g: view.groups[0], action: { name: "x" }, mode: "all", c: { worktree: view.ctx.self.root }, argv: ["x"], space: "sp" }; return () => view.pending; },
+  };
+  for (const [name, open] of Object.entries(forms)) {
+    const { app } = workspace();
+    const { feat } = worktrees(app);
+    const view = await mountIn(app, app);
+    const form = await open(view), ctx = view.ctx;
+    await cd(view, app, feat);
+    assert.ok(form(), `${name} stays open`);
+    assert.equal(view.ctx, ctx, `${name}: no reset`);
+    assert.equal(view.next?.cwd, feat, `${name}: notice`);
+    render(view);
+    assert.ok(UI.clicks.get("next-switch"), `${name}: Switch`);
+    for (const t of cx.timers) t.cancel();
+    cx.timers.length = 0;
+  }
+});
+
+test("a worktree probe overtaken by a newer context change is dropped", async () => {
+  const { dir, app } = workspace();
+  const { feat } = worktrees(app);
+  const view = await mountIn(app, app);
+  const first = view.ctx;
+  // Probe for feat held; the terminal goes back to the root: the probe's answer must not apply.
+  let gate = hold(probing(feat));
+  withTerminal(app, feat); cx.timers[0].fn(cx);
+  await until(() => gate.hit, "probe started");
+  withTerminal(app, app); cx.timers[0].fn(cx);
+  gate.release(); await until(() => gate.done && !view.probe, "probe done"); await tick();
+  assert.equal(view.ctx, first);
+  assert.equal(view.ctx.key, JSON.stringify([app, null]));
+  // Held again; the terminal moves to another repo meanwhile: that reset stands.
+  gate = hold(probing(feat));
+  withTerminal(app, feat); cx.timers[0].fn(cx);
+  await until(() => gate.hit, "probe started");
+  const other = join(dir, "code", "other");
+  withTerminal(app, other); cx.timers[0].fn(cx);
+  await until(() => view.ctx.self?.root === other && !view.ctx.loading, "reset to other");
+  gate.release(); await until(() => gate.done && !view.probe, "probe done"); await tick();
+  await until(() => !view.ctx.loading, "settle");
+  assert.equal(view.ctx.self.root, other);
+  assert.equal(view.groups[0].root, other);
+});
+
+test("a refresh of the old context finishing after a context change is dropped", async () => {
+  const { dir, app } = workspace();
+  const view = await mountIn(app, app);
+  const gate = hold((args) => args[1] === app && args.includes("--show-toplevel"));
+  view.refresh(cx);
+  await until(() => gate.hit, "old refresh started");
+  const other = join(dir, "code", "other");
+  await cd(view, app, other);
+  gate.release(); await until(() => gate.done, "old refresh done"); await tick(); await tick();
+  assert.equal(view.ctx.self.root, other);
+  assert.deepEqual(view.groups.map((g) => g.root), [other]);
+});
+
+// P3: a pending review runs in the space it was picked in, not the space shown at Run.
+test("a pending review opens its tab in the space it was started from", async () => {
+  const { app } = workspace();
+  const view = await mountIn(app, app);
+  H.spaces = [{ ...H.spaces[0], id: "sp", name: "app" }, { name: "docs", id: "sp2", folder: app, machine: null, active: false, tabs: [] }];
+  view.review(view.groups[0], { name: "Echo", command: "echo", args: [], modes: ["all"] }, cx);
+  await until(() => view.pending, "pending review");
+  H.spaces = [{ ...H.spaces[0], active: false }, { ...H.spaces[1], active: true }];
+  render(view);
+  await click(view, "review-run");
+  await until(() => H.runs.length, "tab.new");
+  assert.equal(H.runs[0][0], "tab.new");
+  assert.equal(H.runs[0][1].space, "sp");
+  assert.equal(H.runs[0][1].folder, app);
+});
