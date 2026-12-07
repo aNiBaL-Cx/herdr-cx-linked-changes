@@ -53,9 +53,11 @@ git clone https://github.com/aNiBaL-Cx/herdr-cx-linked-changes ~/projects/herdr-
 ~/projects/herdr-cx-linked-changes/install.sh
 ```
 
-`install.sh` links `mods/linked-changes/` into `~/.config/herdr-app/mods/linked-changes`. If no layout uses the mod yet, it clones Herdr's `main` layout as `linked-changes`, points its Changes panel at the mod and shows it. Updates are a `git pull`.
+`install.sh` runs `herdr-app check` on the mod, then links `mods/linked-changes/` into `~/.config/herdr-app/mods/linked-changes` (`$HERDR_APP_HOME` if set). It refuses to replace a folder or link it didn't make, and a failed check installs nothing. Rerun it after moving the repository. Updates are a `git pull`. It has no copy mode; gallery installs copy the folder themselves.
 
 To use it in a layout of your own, set the Changes block's content to `"mod": "linked-changes"`.
+
+`install.sh --layout` also creates `~/.config/herdr-app/layouts/linked-changes.json`, a copy of Herdr's `main` layout with its Changes panel pointing at the mod. It does nothing if a layout already uses the mod or that file exists. It never switches layouts: show it with `herdr-app do layout.switch '{"name":"linked-changes"}'`. Unlike `layout.clone`, the copy starts with default layout options.
 
 ## Comparison modes
 
@@ -268,9 +270,9 @@ The panel watches each shown worktree's folder and refreshes after changes, at m
 ## Uninstall
 
 ```sh
-rm ~/.config/herdr-app/mods/linked-changes
+~/projects/herdr-cx-linked-changes/install.sh --uninstall   # removes the link, only if it points here
 herdr-app do layout.switch '{"name":"main"}'
-rm ~/.config/herdr-app/layouts/linked-changes.json   # if install.sh created it
+rm ~/.config/herdr-app/layouts/linked-changes.json   # if install.sh --layout created it
 rm -r ~/.config/herdr-app/data/linked-changes            # repository scopes, review actions
 ```
 
@@ -278,7 +280,7 @@ Config files stay in each worktree's git dir until the worktree is removed; dele
 
 ## Troubleshooting
 
-- **Code changes do not show up.** Herdr's hot reload does not follow a symlinked mod folder. Switch layouts and back: `herdr-app do layout.switch '{"name":"main"}'`, then your layout.
+- **Code changes do not show up.** Herdr reloads a mod when `mods/linked-changes` itself changes, not when files behind the link change. Rerun `./install.sh`: it recreates the link and open panels reload.
 - **A worktree you expect is missing.** It must be a worktree of a repository in the same parent folder as the current repository's main checkout, on the same branch, and not on the default branch. Otherwise link it in Edit links.
 - **`vs HEAD` warning.** Run `git remote set-head origin --auto`, or set a `base`.
 - **Check the mod loads.** `herdr-app check ~/.config/herdr-app/mods/linked-changes`, then `herdr-app status`.
@@ -287,6 +289,7 @@ Config files stay in each worktree's git dir until the worktree is removed; dele
 
 ```sh
 npm test            # tests/*.test.mjs, Node 22 or newer, no dependencies
+sh tests/install.test.sh   # install.sh cases with a fake herdr-app (also: SH=dash dash tests/install.test.sh)
 npm run typecheck   # local only
 ```
 
