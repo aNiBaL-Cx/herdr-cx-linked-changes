@@ -26,7 +26,9 @@ A Changes panel for the side panel column that shows everything a feature change
 
 ## How it behaves
 
-- It follows the focused terminal's folder (`panes()[i].cwd`, else the space folder). The current worktree is always shown, plus:
+- It follows the focused terminal's folder (`context.js`, `locate`). First hit wins in the active space: the focused terminal (`panes()[i].cwd`, or a layout block's `focused().cwd`), remembered per space; with a mod pane focused, the remembered terminal, re-read from `panes()`; else the first terminal in the focused tab, then in any tab of the space; else `space.folder`, else home. `init` resolves too, because during `init` the terminal the pane was split from still has focus. `space.branch` is never read. A `cd` inside the shown worktree reloads nothing.
+- While Repository Scope, Edit Links or Review Actions is open, or a review waits to run, a new context does not close it: a `raised` row under the header says "New context: ~/path" in `blocked` with a **Switch** button. The panel switches when the form closes (Escape, Cancel, Save) or on Switch, which closes the form without saving. `render` only reads; the 500 ms timer detects the change.
+- The current worktree is always shown, plus:
   - worktrees of the other repositories in the folder holding the current repository's main checkout (`dirname` of `git rev-parse --git-common-dir`) that are on the same branch, unless that branch is `main`, `master` or `origin/HEAD`'s, or `HEAD` is detached;
   - paths in the current worktree's `links`;
   - worktrees whose own config links back to the current one;

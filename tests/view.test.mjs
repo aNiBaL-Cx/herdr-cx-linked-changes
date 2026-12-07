@@ -135,17 +135,128 @@ test("Review Actions editor opens and Escape releases its row inputs", async () 
   assert.deepEqual([row.name.released, row.command.released, row.args.released], [true, true, true]);
 });
 
-// CHARACTERISATION: this is a known bug (review finding F4/D2), pinned as it is today.
-// C4 fixes it and must flip this test to assert the editor stays open.
-test("characterisation (C4 will change): context change closes open editor", async () => {
-  const { dir } = workspace();
+// D2: a context change never closes an open form; it shows a notice with Switch instead.
+const tickNow = async (view) => { cx.timers[0].fn(cx); await until(() => !view.ctx.loading, "refresh"); };
+const moveTo = (folder) => { H.spaces = [{ ...H.spaces[0], folder }]; };
+
+test("context change keeps the open Repository Scope form and offers Switch; Escape then follows", async () => {
+  const { dir, app } = workspace();
   const view = await mount();
   await click(view, "scope-edit");
   await until(() => view.scopeEditor, "scope editor");
-  const filter = view.scopeEditor.filter;
-  const other = join(dir, "code", "other");
-  H.spaces = [{ ...H.spaces[0], folder: other }];
-  render(view); // render notices the new location and refreshes
-  assert.equal(view.scopeEditor, null);
+  const filter = view.scopeEditor.filter, other = join(dir, "code", "other");
+  moveTo(other);
+  await tickNow(view);
+  assert.ok(view.scopeEditor, "form stays open");
+  assert.equal(filter.released, false);
+  assert.equal(view.groups[0].root, app);
+  assert.equal(view.next?.cwd, other);
+  render(view);
+  assert.ok(UI.clicks.get("next-switch"), "notice with Switch");
+  await tickNow(view); // still busy: no reset
+  assert.ok(view.scopeEditor);
+  pressEscape(view);
   assert.equal(filter.released, true);
+  await tickNow(view);
+  await until(() => view.groups[0]?.root === other && !view.ctx.loading, "switch to the new folder");
+  assert.equal(view.next, null);
+});
+
+test("Switch closes the Edit Links form and follows the new context", async () => {
+  const { dir } = workspace();
+  const view = await mount();
+  await click(view, "links-edit");
+  await until(() => view.editor, "links editor");
+  const { filter } = view.editor, other = join(dir, "code", "other");
+  moveTo(other);
+  await tickNow(view);
+  assert.ok(view.editor, "form stays open");
+  await click(view, "next-switch");
+  assert.equal(view.editor, null);
+  assert.equal(filter.released, true);
+  await until(() => view.groups[0]?.root === other && !view.ctx.loading, "switch");
+  assert.equal(view.next, null);
+});
+
+test("Review Actions form and a pending review both hold a context change until closed", async () => {
+  const { dir, app } = workspace();
+  const view = await mount();
+  view.editActions(cx);
+  await until(() => view.actionsEditor, "actions editor");
+  moveTo(join(dir, "code", "other"));
+  await tickNow(view);
+  assert.ok(view.actionsEditor);
+  await click(view, "actions-cancel");
+  view.pending = { g: view.groups[0], action: { name: "x" }, mode: "all", c: { worktree: app }, argv: ["x"] };
+  await tickNow(view);
+  assert.ok(view.pending, "review waiting to run is kept");
+  assert.equal(view.groups[0].root, app);
+  view.pending = null;
+  await tickNow(view);
+  await until(() => view.groups[0]?.root !== app && !view.ctx.loading, "switch");
+});
+
+test("going back to the shown context while busy clears the notice", async () => {
+  const { dir, app } = workspace();
+  const view = await mount();
+  await click(view, "scope-edit");
+  await until(() => view.scopeEditor, "scope editor");
+  moveTo(join(dir, "code", "other"));
+  await tickNow(view);
+  assert.ok(view.next);
+  moveTo(app);
+  await tickNow(view);
+  assert.equal(view.next, null);
+  assert.ok(view.scopeEditor);
+});
+
+// F4: a terminal in the space, then focus on a mod pane, with a stale space folder.
+function withTerminal(app, cwd = app) {
+  H.spaces = [{ ...H.spaces[0], id: "sp", tabs: [{ id: "tb" }] }];
+  H.panes = [{ pane: "p1", terminal: "t1", mod: null, tab: "tb", cwd, branch: "main" }, { pane: "m", terminal: null, mod: "linked-changes", tab: "tb" }];
+  H.focus = { space: "sp", tab: "tb", pane: "p1", terminal: "t1", cwd };
+}
+
+test("focus moving to a mod pane keeps the terminal's context, not space.folder", async () => {
+  const { dir, app } = workspace();
+  withTerminal(app);
+  H.spaces[0].folder = join(dir, "code", "other");
+  const view = await mount();
+  assert.equal(view.groups[0].root, app);
+  const ctx = view.ctx;
+  H.focus = { space: "sp", tab: "tb", pane: "m", terminal: null, cwd: null };
+  await tickNow(view);
+  assert.equal(view.ctx, ctx);
+  assert.equal(view.groups[0].root, app);
+});
+
+test("mounting with a mod pane focused uses the tab's terminal", async () => {
+  const { dir, app } = workspace();
+  withTerminal(app);
+  H.spaces[0].folder = join(dir, "code", "other");
+  H.focus = { space: "sp", tab: "tb", pane: "m", terminal: null, cwd: null };
+  const view = await mount();
+  assert.equal(view.groups[0].root, app);
+});
+
+test("a cd inside the same worktree does not reset the panel", async () => {
+  const { app } = workspace();
+  mkdirSync(join(app, "sub"));
+  withTerminal(app);
+  const view = await mount();
+  const ctx = view.ctx, open = view.open;
+  withTerminal(app, join(app, "sub"));
+  await tickNow(view);
+  assert.equal(view.ctx, ctx);
+  assert.equal(view.open, open);
+  assert.equal(view.next, null);
+});
+
+test("render with a changed context starts no git", async () => {
+  const { dir } = workspace();
+  const view = await mount();
+  const calls = H.execCalls;
+  moveTo(join(dir, "code", "other"));
+  render(view);
+  assert.equal(H.execCalls, calls);
 });
