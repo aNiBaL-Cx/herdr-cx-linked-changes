@@ -46,10 +46,11 @@ else
   echo "herdr-app not found: skipped the check. Run 'herdr-app check $dst' once Herdr is installed."
 fi
 
-if [ "$current" = "$src" ]; then
-  echo "already linked: $dst -> $src (nothing changed)"
+# Herdr reloads a mod when mods/<id> itself changes, not when files behind a link change,
+# so a rerun recreates our own link: that is how you reload after editing.
+mkdir -p "$app/mods"
+if [ "$current" = "$src" ]; then rm "$dst"; ln -s "$src" "$dst"; echo "relinked $dst -> $src (open panels reload)"
 else
-  mkdir -p "$app/mods"
   if [ -L "$dst" ]; then rm "$dst"; echo "replaced a broken link to $current"; fi
   ln -s "$src" "$dst"
   echo "linked $dst -> $src"

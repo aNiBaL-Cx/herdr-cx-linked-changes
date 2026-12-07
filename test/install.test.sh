@@ -48,7 +48,7 @@ check "fresh install prints the manual layout step" 'echo "$out" | grep -q "reru
 check "fresh install leaves keys.json and layouts alone" '[ "$before" = "$(sum)" ]'
 
 run
-check "rerun is a no-op" '[ $code = 0 ] && link_is "$src" && echo "$out" | grep -q "already linked"'
+check "rerun relinks (reload trigger)" '[ $code = 0 ] && link_is "$src" && echo "$out" | grep -q "relinked"'
 
 setup; mkdir "$dst"; echo mine > "$dst/mine"; run
 check "real folder refused" '[ $code != 0 ] && [ ! -L "$dst" ] && [ "$(ls -A "$dst")" = mine ] && [ "$(cat "$dst/mine")" = mine ]'

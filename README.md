@@ -276,7 +276,7 @@ Config files stay in each worktree's git dir until the worktree is removed; dele
 
 ## Troubleshooting
 
-- **Code changes do not show up.** Herdr's hot reload does not follow a symlinked mod folder. Switch layouts and back: `herdr-app do layout.switch '{"name":"main"}'`, then your layout.
+- **Code changes do not show up.** Herdr reloads a mod when `mods/linked-changes` itself changes, not when files behind the link change. Rerun `./install.sh`: it recreates the link and open panels reload.
 - **A worktree you expect is missing.** It must be a worktree of a repository in the same parent folder as the current repository's main checkout, on the same branch, and not on the default branch. Otherwise link it in Edit links.
 - **`vs HEAD` warning.** Run `git remote set-head origin --auto`, or set a `base`.
 - **Check the mod loads.** `herdr-app check ~/.config/herdr-app/mods/linked-changes`, then `herdr-app status`.
