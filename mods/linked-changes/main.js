@@ -1,7 +1,8 @@
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup, TextView } from "gpui-base";
 import { checking, spaces, panes, focused, exec, run, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
 import { locate } from "./context.js";
+import { reviewsDir, reviewFiles, latest, sections, hunkLines, staleCount, critiqueAction } from "./critique.js";
 import { info, collect, scan, fileDiff, readConfig, gitDirOf, save, resolve, tilde, basename, dirname, repositories, readScopes, scopeOf, saveScope, MODES, READ, CONFIG_FILE, readActions, saveActions, splitArgs, joinArgs, expand, reviewContext, scopeLine, diffCommand, hasCommand } from "./git.js";
 
 // Linked Changes: everything a feature changed, in the focused worktree and in the worktrees
@@ -23,6 +24,7 @@ const ioFor = (on) => ({
 const countLines = (text) => text ? text.split("\n").length - Number(text.endsWith("\n")) : 0;
 const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
 const fileKey = (root, path) => `${root}\0${path}`;
+const ago = (ms) => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
 // Repository scopes, per parent folder, shared by every worktree under it.
 const scopesFile = () => `${appHome()}/data/linked-changes/scopes.json`;
 // Review actions: the only place a command to run can come from.
@@ -76,7 +78,8 @@ function addedDiff(text, path) {
 
 export default class LinkedChanges extends View {
   init(_props, cx) {
-    this.mode = "all"; this.mode_ = "all"; this.collapsed = new Set();
+    // `view`: "diff", or "critique" for the Critique tab (which shows the All mode's worktrees).
+    this.mode = "all"; this.mode_ = "all"; this.view = "diff"; this.critique = null; this.collapsed = new Set();
     this.groups = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.actions = [];
     // The last focused terminal per space. The refresh below resolves it already: during init the
     // terminal this pane was split from still has focus.
@@ -168,6 +171,11 @@ export default class LinkedChanges extends View {
         if (this.open && !this.files.some((f) => fileKey(f.root, f.path) === this.open)) { this.open = null; this.setLines([]); }
         if (!this.open && !this.closed) { const first = this.files[0]; if (first) this.open = fileKey(first.root, first.path); }
         if (this.open) await this.load(this.open, ctx, run);
+        if (this.view === "critique" && !on) {
+          this.watch(reviewsDir(home()), ctx, cx);
+          const critique = await this.loadCritique(io, ctx);
+          if (!stale()) this.critique = critique;
+        }
       } catch (e) { if (!stale()) this.error = String(e?.message ?? e); }
       finally {
         if (run === ctx.run) {
@@ -186,7 +194,7 @@ export default class LinkedChanges extends View {
     if (old && this.busy()) { this.next = loc; return; }
     for (const w of old?.watches.values() ?? []) w?.cancel();
     this.ctx = { key, cwd: loc.cwd, on: loc.on, watches: new Map(), doneAt: 0, gap: 2000, pollAt: 0, run: 0, cache: {} };
-    this.groups = []; this.open = null; this.closed = false; this.error = null; this.note = null; this.limited = 0;
+    this.groups = []; this.open = null; this.closed = false; this.error = null; this.note = null; this.limited = 0; this.critique = null;
     this.closeEditor(); this.closeScope(); this.closeActions();
     this.menu = null; this.pending = null; this.reviewError = null;
     this.setLines([]);
@@ -241,9 +249,44 @@ export default class LinkedChanges extends View {
   }
 
   setMode(mode, cx) {
-    if (mode === this.mode) return;
+    const was = this.view;
+    this.view = "diff";
+    if (mode === this.mode) return was === "diff" ? undefined : cx.notify();
     this.mode = mode; this.setLines([]);
     this.refresh(cx);
+  }
+
+  // ---- Critique ----
+
+  showCritique(cx) {
+    if (this.view === "critique") return;
+    this.view = "critique"; this.mode = "all"; this.setLines([]);
+    this.refresh(cx);
+  }
+
+  // The shown worktree's group: the one a Critique review is read for and made from.
+  currentGroup() { return this.groups.find((g) => g.root === this.ctx?.self?.root) ?? null; }
+
+  async loadCritique(io, ctx) {
+    const g = this.currentGroup(), c = { root: g?.root ?? null, review: null, running: false, unreadable: [], sections: [], stale: 0, error: null };
+    if (!g) return c;
+    try {
+      const paths = await reviewFiles(io, g.root);
+      Object.assign(c, latest(await Promise.all(paths.map(async (path) => ({ path, text: await io.read(path).catch(() => null) })))));
+      if (c.review) {
+        c.sections = sections(c.review);
+        if (g.range && !g.error) c.stale = staleCount(c.review, (await this.diffParts(io, g)).join("\n"));
+      }
+    } catch (e) { c.error = e?.message ?? String(e); }
+    return c;
+  }
+
+  // Refresh: runs the configured Critique review action through the usual confirmation.
+  remakeCritique(cx) {
+    const g = this.currentGroup(), action = critiqueAction(this.actions);
+    if (!g) return;
+    if (!action) return this.editActions(cx);
+    this.review(g, action, cx);
   }
 
   // ---- Copy ----
@@ -273,15 +316,7 @@ export default class LinkedChanges extends View {
       for (const g of groups) {
         push(this.header(g));
         if (g.error || !g.range) continue;
-        const tracked = g.files.filter((f) => !f.fresh).map((f) => f.path);
-        if (tracked.length) {
-          const x = await io.exec("git", [...READ, "diff", g.range.from, ...(g.range.to ? [g.range.to] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--", ...tracked], g.root);
-          push(x.code === 0 ? x.stdout : `[git diff failed: ${x.stderr.trim()}]`);
-        }
-        for (const f of g.files.filter((f) => f.fresh)) {
-          const text = await io.read(`${g.root}/${f.path}`).catch(() => null);
-          push(`--- /dev/null\n+++ b/${f.path} (untracked)\n${addedDiff(text, f.path).lines.join("\n")}`);
-        }
+        for (const part of await this.diffParts(io, g)) push(part);
         if (g.total > g.files.length) push(`[${g.total - g.files.length} more files not included]`);
       }
       if (cut) parts.push(`[truncated at ${MAX_COPY / 1024} KiB: this is not the complete diff]`);
@@ -290,6 +325,20 @@ export default class LinkedChanges extends View {
       this.note = cut ? "Copied the diff, truncated at 1 MiB" : "Copied the diff of every shown worktree";
       cx.notify();
     });
+  }
+
+  // A group's diff in its mode: git's diff of the tracked files, then each untracked file as added.
+  async diffParts(io, g) {
+    const parts = [], tracked = g.files.filter((f) => !f.fresh).map((f) => f.path);
+    if (tracked.length) {
+      const x = await io.exec("git", [...READ, "diff", g.range.from, ...(g.range.to ? [g.range.to] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--", ...tracked], g.root);
+      parts.push(x.code === 0 ? x.stdout : `[git diff failed: ${x.stderr.trim()}]`);
+    }
+    for (const f of g.files.filter((f) => f.fresh)) {
+      const text = await io.read(`${g.root}/${f.path}`).catch(() => null);
+      parts.push(`--- /dev/null\n+++ b/${f.path} (untracked)\n${addedDiff(text, f.path).lines.join("\n")}`);
+    }
+    return parts;
   }
 
   // ---- Edit links ----
@@ -864,6 +913,33 @@ export default class LinkedChanges extends View {
         .when(g.total > g.files.length, (e) => e.child(div().pl(multi ? 28 : 8).py(2).text_size(11).text_color(t.blocked).child(`${plural(g.total - g.files.length, "more file")} not listed`))));
   }
 
+  // The Critique tab: the newest review of the shown worktree, section by section.
+  critiqueView(t, size) {
+    const c = this.critique, review = c?.review, g = this.currentGroup(), loading = this.ctx?.loading && !c;
+    const action = critiqueAction(this.actions);
+    const status = loading ? "Loading reviews…"
+      : !g ? "No worktree"
+      : review ? `${review.title || "Critique review"} · ${ago(review.updatedAt)}`
+      : `No Critique review of ${g.label} yet`;
+    const line = (text, color) => div().px(12).py(4).text_size(11).text_color(color).child(text);
+    return v_flex().flex_1().min_h(0)
+      .child(h_flex().flex_none().px(12).py(6).gap(8).items_center().border_b(1).border_color(t.border)
+        .child(div().flex_1().min_w(0).text_size(12).truncate().text_color(review ? t.foreground : t.dim).child(status))
+        .when(Boolean(g), (e) => e.child(this.button("critique-refresh", action ? "Refresh" : "Configure review actions…", t, (cx) => this.remakeCritique(cx))
+          .tooltip(action ? `Run "${action.name}" in a new terminal tab; this tab updates when it finishes` : "Add an action that runs `critique review`"))))
+      .when(Boolean(c?.running), (e) => e.child(line("A newer review is still being written; this tab updates when it finishes.", t.dim)))
+      .when(Boolean(c?.stale), (e) => e.child(line(`Out of date: ${plural(c.stale, "hunk")} changed since this review. Refresh to review again.`, t.blocked)))
+      .when(Boolean(c?.unreadable?.length), (e) => e.child(line(`${plural(c.unreadable.length, "saved review")} in an unknown format (a newer Critique?): not shown.`, t.blocked)))
+      .when(Boolean(c?.error), (e) => e.child(line(c.error, t.ansi1)))
+      .child(div().flex_1().min_h(0).relative()
+        .child(v_flex().id("critique-list").absolute().inset_0().overflow_y_scroll().pb(12).children((c?.sections ?? []).map((s, i) => v_flex().flex_none().pt(10).gap(6)
+          .child(div().px(12).text_size(12).child(TextView.markdown(`critique-md-${i}`, s.markdown).selectable(true)))
+          .children(s.hunks.map((h) => v_flex().flex_none().mx(8).rounded(6).border_1().border_color(t.border).overflow_hidden()
+            .font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
+            .children(diffRows(capLines(hunkLines(h))).map((row) => this.diffRow(row, t, size))))))))
+        .child(Scrollbar.vertical("critique-list").absolute().inset_0()));
+  }
+
   listHeight() {
     const multi = this.groups.length > 1;
     return this.groups.reduce((h, g) => h + (multi ? 44 : 20) + (this.collapsed.has(g.root) ? 0 : Math.max(g.files.length, 1) * 26), 16);
@@ -897,18 +973,20 @@ export default class LinkedChanges extends View {
       .when(Boolean(linksEditor), (el) => el.child(this.linksView(t)))
       .when(main, (el) => el
         .child(h_flex().flex_none().px(8).py(5).gap(2).items_center().border_b(1).border_color(t.border)
-          .children(MODES.map((m) => this.link(`mode-${m}`, MODE_LABELS[m], t, (cx) => this.setMode(m, cx), this.mode === m)))
+          .children(MODES.map((m) => this.link(`mode-${m}`, MODE_LABELS[m], t, (cx) => this.setMode(m, cx), this.view === "diff" && this.mode === m)))
+          .when(!this.ctx?.on, (e) => e.child(this.link("mode-critique", "Critique", t, (cx) => this.showCritique(cx), this.view === "critique")))
           .child(div().flex_1())
-          .when(files.length > 0, (e) => e
+          .when(files.length > 0 && this.view === "diff", (e) => e
             .child(this.link("copy-files", "Copy paths", t, (cx) => this.copyFiles(cx)))
             .child(this.link("copy-diff", "Copy diff", t, (cx) => this.copyDiff(cx)))))
         .when(Boolean(this.pending), (e) => e.child(this.pendingView(t)))
-        .child(div().flex_1().min_h(44).max_h(this.listHeight()).relative().border_b(1).border_color(t.border)
+        .when(this.view === "critique", (e) => e.child(this.critiqueView(t, size)))
+        .when(this.view === "diff", (e) => e.child(div().flex_1().min_h(44).max_h(this.listHeight()).relative().border_b(1).border_color(t.border)
           .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(6).gap(2).children(this.groups.map((g) => this.groupView(g, t)))
             .when(!this.groups.length, (e) => e.child(div().p(8).text_color(this.error ? t.ansi1 : t.dim).child(this.error || (loading ? "Loading changes…" : "No folder")))))
           .child(Scrollbar.vertical("changes-list").absolute().inset_0()))
         .when(this.limited > 0, (el) => el.child(div().px(12).py(4).text_size(11).text_color(t.blocked).child(`Showing the first ${MAX_FILES.toLocaleString("en-US")} files; ${plural(this.limited, "file")} not listed`)))
-        .child(this.diffArea(t, size)))
+        .child(this.diffArea(t, size))))
       .when(Boolean(this.reviewError), (e) => e.child(div().id("review-error").px(10).py(6).text_size(11).text_color(t.ansi1).cursor_pointer().tooltip("Click to dismiss")
         .on_click((_e, cx) => { this.reviewError = null; cx.notify(); }).child(this.reviewError)))
       .when(Boolean(this.scopeError), (e) => e.child(div().px(10).py(6).text_size(11).text_color(t.ansi1).child(this.scopeError)))

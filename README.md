@@ -230,15 +230,27 @@ A file that is not valid, or holds an invalid action, is reported in the menu an
 
 ### Example: Critique
 
-Critique is optional and not a dependency. The command lines below match `critique --help` of version 0.1.140; which changes Critique shows for one ref was not verified, so check it before marking **Reproduces**.
+Critique is optional and not a dependency. These command lines match `critique --help` of version 0.1.140. `critique <base>` shows the diff from `<base>` to the working tree, so `{{merge_base}}` reproduces the All mode; `critique <base> HEAD` reproduces Committed.
 
-| Name | Executable | Arguments |
-|---|---|---|
-| Critique | `critique` | `{{merge_base}}` |
-| Critique, committed only | `critique` | `{{merge_base}} HEAD` |
-| Critique with Claude | `critique` | `review {{merge_base}} --agent claude` |
+| Name | Executable | Arguments | Modes |
+|---|---|---|---|
+| Critique | `critique` | `{{merge_base}}` | All |
+| Critique, committed only | `critique` | `{{merge_base}} HEAD` | Committed |
+| Critique with Claude | `critique` | `review {{merge_base}} --agent claude` | All |
 
 The last one is an AI workflow you configure yourself: it needs Critique and the agent it names, set up by you.
+
+Herdr's `PATH` may not hold the folder Critique is installed in (for example `~/.bun/bin`), and Critique starts its agent with `bunx`. When the menu says `"critique" was not found on PATH`, use absolute paths, for example executable `/usr/bin/env` with arguments `PATH=<folders with claude and bunx>:/usr/bin:/bin <path to bun> <path to critique> review {{merge_base}} --agent claude`.
+
+### Critique tab
+
+**Critique**, after the three modes, shows the newest Critique review of the shown worktree in place of the diff: each section's explanation, then the hunks it covers. Reviews are read from the files `critique review` saves in `~/.critique/reviews/`, matched on the worktree's folder; the panel never runs Critique on its own.
+
+- **Refresh** runs the review action whose command line runs `critique review` (such as "Critique with Claude" above), with the usual confirmation, in a new terminal tab. The tab updates when the review is saved.
+- With no such action, the button opens **Configure review actions…**.
+- **Out of date** means the review covers added or removed lines that the current All diff no longer has: something changed after the review.
+- A newer review still being written, and saved reviews in a format the panel does not know (a newer Critique), are announced instead of shown.
+- The tab is hidden on a remote machine. It reads the All mode's worktrees.
 
 ### Fetch base first
 
