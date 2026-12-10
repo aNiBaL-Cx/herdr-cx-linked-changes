@@ -374,13 +374,15 @@ export const saveActions = (io, file, text, actions) => saveList(io, file, text,
 // tab of their own. Same trust as review actions: one file in Herdr's data folder.
 //   { "version": 1, "tabs": [{ "name": "Stat", "command": "git",
 //       "args": ["diff", "--stat", "{{merge_base}}"], "format": "text" }] }
-// `format`: "diff" (coloured unified diff), "text" or "markdown".
+// `format`: "diff" (coloured unified diff), "text" or "markdown". `action`, optional: the name of a
+// review action the tab offers to run (to remake what the tab shows, say).
 
 export const FORMATS = ["diff", "text", "markdown"];
 
 export function checkTab(t) {
   checkAction(t);
   if (!FORMATS.includes(t.format)) throw new Error(`"${t.name}": "format" must be one of ${FORMATS.join(", ")}`);
+  if (t.action !== undefined && typeof t.action !== "string") throw new Error(`"${t.name}": "action" must be the name of a review action`);
   return t;
 }
 

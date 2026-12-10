@@ -81,6 +81,7 @@ Each mode shows the **net** difference between two states, not a history. A chan
 - Arguments take the review placeholders, with the All mode's values: `{{repo}} {{worktree}} {{branch}} {{base}} {{merge_base}} {{mode}}`.
 - The command runs when you open the tab, on **Refresh**, and on every panel refresh while the tab is shown. It runs only in the shown worktree, not in linked ones, with a 30 s limit.
 - **Edit** in the tab reopens the form, which also has **Remove**.
+- **Review action**, optional: the tab gets a button that runs that review action on the shown worktree, in the All mode, with its usual confirmation. Pick "Critique with Claude" for a Critique review tab, so you can remake the review from the tab.
 - Tabs are saved in `diff-tabs.json`, in the same folder as `review-actions.json`, and shared by every panel.
 - Only programs that print text and exit work. Interactive programs, pagers and ANSI colours do not.
 - Diff tabs are hidden on a remote machine.
@@ -93,7 +94,7 @@ Each mode shows the **net** difference between two states, not a history. A chan
 | Commits | `git log --oneline --no-color {{merge_base}}..HEAD` | text |
 | Critique review | `sh -c <script> critique-review {{worktree}}` | markdown |
 
-The git templates compare tracked files only: untracked files are not in `git diff`. **Critique review** prints, as Markdown, the newest completed review that `critique review` saved in `~/.critique/reviews/` for the worktree. It needs `jq`, and it never runs Critique: make the review with a review action ("Critique with Claude" below), then refresh the tab.
+The git templates compare tracked files only: untracked files are not in `git diff`. **Critique review** prints, as Markdown, the newest completed review that `critique review` saved in `~/.critique/reviews/` for the worktree. It needs `jq`, and it never runs Critique: make the review with a review action ("Critique with Claude" below), set as the tab's review action or from the Review menu, then refresh the tab.
 
 ## Which worktrees are shown
 

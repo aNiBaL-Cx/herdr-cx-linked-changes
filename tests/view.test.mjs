@@ -450,7 +450,7 @@ const setTab = (e, name, command, args, format) => { e.name.set_value(name); e.c
 test("+ with a template saves a diff tab and shows its diff; a mode click goes back to the file diff", async () => {
   const { app } = workspace();
   const view = await mountIn(app, app);
-  await newTab(view, async () => { await click(view, "tab-template-0"); });
+  await newTab(view, async () => { await click(view, `tab-template-0-${view.tabEditor.id}`); });
   const saved = JSON.parse(readFileSync(TABS(), "utf8"));
   assert.deepEqual(saved.tabs.map((x) => [x.name, x.format]), [["Ignore whitespace", "diff"]]);
   assert.equal(view.tab, "Ignore whitespace");
@@ -506,7 +506,7 @@ test("diff tab errors: duplicate name not saved, a failing command and a missing
 test("the Critique template survives the editor's argument round trip and runs", async () => {
   const { app } = workspace();
   const view = await mountIn(app, app);
-  await newTab(view, async () => { await click(view, "tab-template-4"); });
+  await newTab(view, async () => { await click(view, `tab-template-4-${view.tabEditor.id}`); });
   const [tab] = JSON.parse(readFileSync(TABS(), "utf8")).tabs;
   assert.equal(tab.command, "sh");
   assert.equal(tab.args[0], "-c");
@@ -515,6 +515,21 @@ test("the Critique template survives the editor's argument round trip and runs",
   assert.equal(view.output.format, "markdown");
   assert.equal(view.output.error, null);
   assert.equal(markdowns.get("tab-md"), `No completed Critique review of ${app} yet.\n`);
+});
+
+test("a diff tab's review action runs on the shown worktree in the All mode, after its confirmation", async () => {
+  const { app } = workspace();
+  mkdirSync(dirname(TABS()), { recursive: true });
+  writeFileSync(join(dirname(TABS()), "review-actions.json"), JSON.stringify({ version: 1, actions: [{ name: "Make review", command: "/bin/echo", args: ["{{merge_base}}"], modes: ["all"] }] }));
+  const view = await mountIn(app, app);
+  view.setMode("uncommitted", cx); await until(() => !view.ctx.loading && view.actions.length, "uncommitted");
+  await newTab(view, async (e) => { setTab(e, "Review", "/bin/echo", "hi", "text"); await click(view, `tab-action-0-${e.id}`); });
+  assert.equal(JSON.parse(readFileSync(TABS(), "utf8")).tabs[0].action, "Make review");
+  await click(view, "tab-action");
+  await until(() => view.pending, "pending review");
+  assert.equal(view.pending.action.name, "Make review");
+  assert.equal(view.pending.mode, "all");
+  assert.equal(view.reviewError, null);
 });
 
 test("an invalid diff-tabs.json is reported and adds no tabs", async () => {

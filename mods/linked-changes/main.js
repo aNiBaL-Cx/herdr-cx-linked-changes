@@ -312,7 +312,7 @@ export default class LinkedChanges extends View {
       if (ctx !== this.ctx) return;
       const tab = name === null ? null : stored.tabs.find((x) => x.name === name);
       const field = (placeholder) => InputState.new({ placeholder });
-      const editor = { text: stored.text, tabs: stored.tabs, index: tab ? stored.tabs.indexOf(tab) : -1, format: "diff", error: null, saving: false,
+      const editor = { id: (this.editors = (this.editors ?? 0) + 1), text: stored.text, tabs: stored.tabs, index: tab ? stored.tabs.indexOf(tab) : -1, format: "diff", action: null, error: null, saving: false,
         name: field("Tab name"), command: field("Executable"), args: field("Arguments, e.g. diff -w {{merge_base}}") };
       if (tab) this.fillTab(editor, tab);
       this.tabEditor = editor; this.pending = null;
@@ -321,7 +321,7 @@ export default class LinkedChanges extends View {
   }
 
   fillTab(editor, tab) {
-    editor.name.set_value(tab.name); editor.command.set_value(tab.command); editor.args.set_value(joinArgs(tab.args)); editor.format = tab.format;
+    editor.name.set_value(tab.name); editor.command.set_value(tab.command); editor.args.set_value(joinArgs(tab.args)); editor.format = tab.format; editor.action = tab.action ?? null;
   }
 
   closeTab() {
@@ -339,7 +339,7 @@ export default class LinkedChanges extends View {
     try {
       if (remove) tabs.splice(editor.index, 1);
       else {
-        tab = { name: editor.name.value().trim(), command: editor.command.value().trim(), args: splitArgs(editor.args.value()), format: editor.format };
+        tab = { name: editor.name.value().trim(), command: editor.command.value().trim(), args: splitArgs(editor.args.value()), format: editor.format, ...(editor.action ? { action: editor.action } : {}) };
         if (tabs.some((x, i) => i !== editor.index && x.name === tab.name)) throw new Error(`a tab named "${tab.name}" already exists`);
         if (editor.index >= 0) tabs[editor.index] = tab; else tabs.push(tab);
       }
@@ -369,12 +369,16 @@ export default class LinkedChanges extends View {
         .child(div().text_size(11).text_color(t.dim).child("A command the panel runs in the shown worktree each time it refreshes. Its output is shown in a tab of its own. The executable and each argument are passed as they are, never through a shell line."))
         .child(v_flex().gap(4)
           .child(div().text_size(10).font_semibold().text_color(t.dim).child("TEMPLATES"))
-          .child(h_flex().flex_wrap().gap(2).children(TEMPLATES.map((x, i) => this.link(`tab-template-${i}`, x.name, t, (cx) => { this.fillTab(editor, x); cx.notify(); })))))
+          .child(h_flex().flex_wrap().gap(2).children(TEMPLATES.map((x, i) => this.link(`tab-template-${i}-${editor.id}`, x.name, t, (cx) => { this.fillTab(editor, x); cx.notify(); })))))
         .child(h_flex().gap(8).items_center().child(label("Tab name")).child(input(editor.name).flex_1().min_w(0)))
         .child(h_flex().gap(8).items_center().child(label("Executable")).child(input(editor.command).flex_1().min_w(0)))
         .child(h_flex().gap(8).items_center().child(label("Arguments")).child(input(editor.args).flex_1().min_w(0)))
         .child(h_flex().gap(8).items_center().child(label("Output"))
-          .children(FORMATS.map((f) => this.link(`tab-format-${f}`, f, t, (cx) => { editor.format = f; cx.notify(); }, editor.format === f))))
+          .children(FORMATS.map((f) => this.link(`tab-format-${f}-${editor.id}`, f, t, (cx) => { editor.format = f; cx.notify(); }, editor.format === f))))
+        .child(h_flex().flex_wrap().gap(2).items_center().child(label("Review action"))
+          .child(this.link(`tab-action-none-${editor.id}`, "None", t, (cx) => { editor.action = null; cx.notify(); }, !editor.action))
+          .children(this.actions.map((a, i) => this.link(`tab-action-${i}-${editor.id}`, a.name, t, (cx) => { editor.action = a.name; cx.notify(); }, editor.action === a.name))))
+        .child(div().text_size(11).text_color(t.dim).child("Review action: a button in the tab that runs that action on the shown worktree, in a new terminal tab, after its confirmation. For example the action that makes the review a Critique review tab shows."))
         .child(div().text_size(11).text_color(t.dim).child("Placeholders in arguments, with the All mode's values: {{repo}} {{worktree}} {{branch}} {{base}} {{merge_base}} {{mode}}. Quote an argument that holds spaces."))
         .child(div().text_size(11).text_color(t.dim).child("Output: diff shows a unified diff with colours and line numbers; text and markdown show it as it is. Interactive programs, pagers and ANSI colours do not work here.")))
       .when(Boolean(editor.error), (e) => e.child(div().flex_none().px(12).py(6).text_size(11).text_color(t.ansi1).child(editor.error)))
@@ -670,8 +674,8 @@ export default class LinkedChanges extends View {
   }
 
   // A menu pick. The built-in diff opens at once; a configured command is shown first.
-  review(g, action, cx) {
-    const ctx = this.ctx, mode = this.mode_, space = activeSpace();
+  review(g, action, cx, mode = this.mode_) {
+    const ctx = this.ctx, space = activeSpace();
     this.menu = null; this.pending = null; this.reviewError = null; this.note = null;
     if (action.modes?.length && !action.modes.includes(mode)) {
       this.reviewError = `"${action.name}" reviews ${action.modes.map((m) => MODE_LABELS[m]).join(" or ")} only; the panel shows ${MODE_LABELS[mode]}. Switch mode to run it.`;
@@ -1017,11 +1021,15 @@ export default class LinkedChanges extends View {
   // A diff tab: its command's output for the shown worktree.
   tabView(t, size) {
     const out = this.output, tab = this.tabs.find((x) => x.name === this.tab), loading = this.ctx?.loading;
+    const action = tab?.action ? this.actions.find((a) => a.name === tab.action) : null;
     return v_flex().flex_1().min_h(0)
       .child(h_flex().flex_none().px(12).py(4).gap(4).items_center().border_b(1).border_color(t.border)
         .child(div().flex_1().min_w(0).text_size(10).text_color(t.dim).truncate()
           .child(tab ? `$ ${joinArgs([tab.command, ...tab.args])}` : ""))
         .when(Boolean(loading), (e) => e.child(div().flex_none().text_size(10).text_color(t.dim).child("Running…")))
+        .when(Boolean(action), (e) => e.child(this.link("tab-action", action.name, t, (cx) => { const g = this.groups.find((x) => x.root === this.ctx?.self?.root); if (g) this.review(g, action, cx, "all"); })
+          .tooltip(`Run the review action "${action.name}" on this worktree, in a new terminal tab`)))
+        .when(Boolean(tab?.action) && !action, (e) => e.child(div().flex_none().text_size(10).text_color(t.blocked).child(`No review action "${tab.action}"`)))
         .when(Boolean(tab), (e) => e.child(this.link("tab-edit", "Edit", t, (cx) => this.editTab(this.tab, cx))))
         .child(this.link("tab-refresh", "Refresh", t, (cx) => this.refresh(cx))))
       .when(Boolean(out?.error), (e) => e.child(div().px(12).py(4).text_size(11).text_color(t.ansi1).child(out.error)))
