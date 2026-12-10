@@ -443,7 +443,7 @@ async function newTab(view, fill) {
   await until(() => !view.tabEditor && view.view === "tab" && view.output && !view.ctx.loading, "tab output").catch((e) => { throw new Error(`${e.message}: ${view.tabEditor?.error}`); });
   render(view);
 }
-const setTab = (e, name, command, args, format) => { e.name.set_value(name); e.cmd.set_value(`${command} ${args}`); e.format = format; };
+const setTab = (e, name, command, args, format, refresh = "open") => { e.name.set_value(name); e.cmd.set_value(`${command} ${args}`); e.format = format; e.refresh = refresh; };
 const setRun = (e, name, line) => { e.showRun = true; e.runName.set_value(name); e.runCmd.set_value(line); };
 
 test("+ with a template saves a diff tab and shows its diff; a mode click goes back to the file diff", async () => {
@@ -483,7 +483,10 @@ test("a text tab shows lines as they are, a markdown tab renders, Edit renames a
   assert.deepEqual(JSON.parse(readFileSync(TABS(), "utf8")).tabs.map((x) => x.name), ["Stat", "Branch"]);
   await click(view, "tab-edit");
   await until(() => view.tabEditor, "edit again");
-  await click(view, "tab-remove");
+  await click(view, "tab-delete");
+  assert.equal(view.tabEditor.deleting, true, "the first click only asks");
+  assert.equal(JSON.parse(readFileSync(TABS(), "utf8")).tabs.length, 2);
+  await click(view, "tab-delete");
   await until(() => !view.tabEditor && view.view === "diff", "removed");
   assert.deepEqual(JSON.parse(readFileSync(TABS(), "utf8")).tabs.map((x) => x.name), ["Stat"]);
 });
@@ -504,18 +507,15 @@ test("diff tab errors: duplicate name not saved, a failing command and a missing
   assert.match(view.output.error, /was not found on PATH/);
 });
 
-test("the Critique template survives the editor's argument round trip and runs", async () => {
+test("the Critique template saves a reader tab: no command, automatic refresh, and says when there is no review", async () => {
   const { app } = workspace();
   const view = await mountIn(app, app);
   await newTab(view, async () => { await click(view, `tab-template-4-${view.tabEditor.id}`); });
   const [tab] = JSON.parse(readFileSync(TABS(), "utf8")).tabs;
-  assert.equal(tab.command, "sh");
-  assert.equal(tab.args[0], "-c");
-  assert.match(tab.args[1], /\.critique\/reviews/);
-  assert.deepEqual(tab.args.slice(2), ["critique-review", "{{worktree}}", "{{merge_base}}"]);
-  assert.equal(view.output.format, "markdown");
+  assert.deepEqual([tab.reader, tab.format, tab.refresh, tab.command], ["critique", "markdown", "auto", undefined]);
   assert.equal(view.output.error, null);
-  assert.equal(markdowns.get("tab-md"), `No completed Critique review of ${app} yet.\n`);
+  assert.match(markdowns.get("tab-md"), /^No Critique review of .* yet: ~\/\.critique\/reviews does not exist\.$/);
+  assert.equal(H.runs.length, 0, "reading starts no terminal command");
 });
 
 test("a diff tab's terminal command runs on the shown worktree in the All mode, after its confirmation", async () => {
@@ -544,7 +544,7 @@ test("a template without a terminal command clears it; one with it fills it", as
   const e = view.tabEditor;
   await click(view, `tab-template-4-${e.id}`);
   assert.equal(e.showRun, true);
-  assert.equal(e.runName.value(), "Run Critique review");
+  assert.equal(e.runName.value(), "New review with Claude");
   assert.match(e.runCmd.value(), /^sh -c '.*exec critique review "\$1" --agent claude/);
   await click(view, "tab-save");
   await until(() => !view.tabEditor, "saved");
@@ -591,19 +591,13 @@ test("diff tab form: placeholder chips, the --color hint, Preview, and Remove bu
   assert.equal(JSON.parse(readFileSync(TABS(), "utf8")).tabs[0].run, undefined);
 });
 
-test("the X on a diff tab removes it and goes back to the file diff", async () => {
+test("a diff tab in the bar has no close icon: deleting is only in its editor", async () => {
   const { app } = workspace();
   const view = await mountIn(app, app);
   await newTab(view, (e) => setTab(e, "One", "/bin/echo", "1", "text"));
-  await newTab(view, (e) => setTab(e, "Two", "/bin/echo", "2", "text"));
-  await click(view, "tab-close-1");
-  await until(() => view.tabs.length === 1 && view.view === "diff", "removed");
-  assert.deepEqual(JSON.parse(readFileSync(TABS(), "utf8")).tabs.map((x) => x.name), ["One"]);
-  await click(view, "tab-0");
-  await until(() => view.output && !view.ctx.loading, "one shown");
-  await click(view, "tab-close-0");
-  await until(() => view.tabs.length === 0, "all removed");
-  assert.deepEqual(JSON.parse(readFileSync(TABS(), "utf8")).tabs, []);
+  UI.clicks.clear(); render(view);
+  assert.ok(UI.clicks.get("tab-0"));
+  assert.equal([...UI.clicks.keys()].some((k) => k.startsWith("tab-close")), false);
 });
 
 test("one Review menu: picks a worktree when several are shown, runs in the shown mode, or All from a diff tab", async () => {
@@ -628,24 +622,160 @@ test("one Review menu: picks a worktree when several are shown, runs in the show
   assert.match(H.runs[1][1].argv.join(" "), / all: /);
 });
 
-test("the Critique template prints the review as Markdown and says when it is out of date", async () => {
+test("the Critique reader: current, out of date per file, a change moved to another file, a moved base, bad files", async () => {
   const { app } = workspace();
   const view = await mountIn(app, app);
   await newTab(view, async () => { await click(view, `tab-template-4-${view.tabEditor.id}`); });
-  const [tab] = JSON.parse(readFileSync(TABS(), "utf8")).tabs;
   const dir = join(H.home, ".critique", "reviews");
   mkdirSync(dir, { recursive: true });
-  const review = (lines) => writeFileSync(join(dir, "r1.json"), JSON.stringify({ id: "r1", updatedAt: 1, status: "completed", cwd: app, title: "Add two",
-    hunks: [{ id: 7, filename: "a.txt", lines, rawDiff: "@@ -1 +1,2 @@\n one\n+two" }],
-    reviewYaml: { hunks: [{ hunkId: 7, markdownDescription: "## Adds a line" }] } }, null, 2));
-  // The panel's exec has no environment to set, so the script runs here with HOME pointed at the test home.
-  const run = () => execFileSync("sh", ["-c", tab.args[1], "x", app, sh(app, "rev-parse", "HEAD")], { cwd: app, env: { ...env, HOME: H.home }, encoding: "utf8" });
-  review([" one", "+two"]);
-  assert.equal(run(), "# Add two\n\n## Adds a line\n\n```diff\n@@ -1 +1,2 @@\n one\n+two\n```\n");
-  review([" one", "+three"]);
-  assert.match(run(), /^# Add two\n\n> \*\*Out of date:\*\* 1 of 1 hunks changed since this review\./);
-  writeFileSync(join(app, "new.txt"), "+three\n".slice(1));
-  assert.doesNotMatch(run(), /Out of date/, "an untracked file's lines count as added");
+  const review = (hunks, extra = {}) => writeFileSync(join(dir, "r1.json"), JSON.stringify({ id: "r1", createdAt: Date.UTC(2026, 0, 2, 3, 4), status: "completed", cwd: app, title: "Add two",
+    hunks: hunks.map(([filename, lines], i) => ({ id: i + 1, filename, hunkIndex: 0, lines, rawDiff: `@@\n${[lines].flat().join("\n")}` })),
+    reviewYaml: { hunks: [{ hunkId: 1, markdownDescription: "## Adds a line" }] }, ...extra }));
+  const read = async () => { await click(view, "tab-refresh"); await until(() => !view.ctx.loading && !view.ctx.execing, "read"); return view.output; };
+  review([["a.txt", [" one", "+two"]]]);
+  let out = await read();
+  assert.equal(out.status.state, "current", out.status.text);
+  assert.equal(out.text, "# Add two\n\n## Adds a line\n\n```diff\n@@\n one\n+two\n```\n");
+  assert.ok(out.at, "the review's time");
+  assert.match(out.scope, /merge base \w{10} .* tracked files only/);
+  assert.match(out.notes.join(" "), /1 file untracked: Critique reviews leave them out/);
+  assert.equal(H.runs.length, 0, "never starts the terminal command");
+
+  writeFileSync(join(app, "a.txt"), "one\ntwo\nthree\n");
+  out = await read();
+  assert.equal(out.status.state, "stale");
+  assert.match(out.status.text, /1 file changed since \(a\.txt\)/);
+
+  // The same line, now in another tracked file: file identity counts, not the line alone.
+  writeFileSync(join(app, "a.txt"), "one\n"); writeFileSync(join(app, "b.txt"), "two\n"); sh(app, "add", "b.txt");
+  out = await read();
+  assert.equal(out.status.state, "stale");
+  assert.match(out.status.text, /1 file with changes it did not see \(b\.txt\); 1 file it reviewed no longer differ \(a\.txt\)/);
+
+  // A repeated line is a new change too.
+  sh(app, "rm", "-q", "--cached", "b.txt"); writeFileSync(join(app, "a.txt"), "one\ntwo\ntwo\n");
+  out = await read();
+  assert.equal(out.status.state, "stale");
+
+  // The base moves: the reviewed change is committed on main, so nothing differs any more.
+  writeFileSync(join(app, "a.txt"), "one\ntwo\n"); sh(app, "commit", "-qam", "two");
+  out = await read();
+  assert.match(out.status.text, /it reviewed no longer differ \(a\.txt\)/);
+
+  // A malformed newer file is reported, not taken for "no review"; a bad review shape is "unknown".
+  writeFileSync(join(dir, "r2.json"), "{ not json");
+  out = await read();
+  assert.match(out.notes.join(" "), /1 file in ~\/\.critique\/reviews could not be read: r2\.json/);
+  review([["a.txt", " one"]]);
+  out = await read();
+  assert.equal(out.status.state, "unknown");
+  assert.match(out.status.text, /^Review freshness unknown: hunk 1 has no file name or lines/);
+  review([], { reviewYaml: null });
+  out = await read();
+  assert.equal(out.status.state, "unknown");
+  assert.match(out.error, /no hunks or findings/);
+  render(view);
+  assert.match(UI.labels.get("tab-status"), /Review freshness unknown/);
+});
+
+// A command that logs each run, with the folder it ran in.
+const logTab = (e, name, log, refresh) => setTab(e, name, "sh", `-c 'pwd >> "$0"' ${log}`, "text", refresh);
+const runs = (log) => { try { return readFileSync(log, "utf8").split("\n").filter(Boolean); } catch { return []; } };
+const poll = async (view) => { view.ctx.pollAt = 0; await tickNow(view); };
+
+test("refresh policy: manual runs only on Refresh, on open also on opening, automatic also on polls", async () => {
+  const { dir, app } = workspace();
+  const view = await mountIn(app, app);
+  const logs = { manual: join(dir, "manual.log"), open: join(dir, "open.log"), auto: join(dir, "auto.log") };
+  mkdirSync(H.appHome, { recursive: true });
+  for (const p of ["manual", "open", "auto"]) {
+    await click(view, "tab-new"); await until(() => view.tabEditor, "editor");
+    assert.equal(view.tabEditor.refresh, "manual", "a typed command starts manual");
+    logTab(view.tabEditor, p, logs[p], p);
+    await click(view, "tab-save"); await until(() => !view.tabEditor && !view.ctx.loading && !view.ctx.execing, `saved ${p}`);
+  }
+  assert.deepEqual(JSON.parse(readFileSync(TABS(), "utf8")).tabs.map((x) => x.refresh), ["manual", "open", "auto"]);
+  assert.deepEqual([runs(logs.manual).length, runs(logs.open).length, runs(logs.auto).length], [0, 1, 1], "opened once each");
+  render(view);
+  assert.equal(view.output.name, "auto");
+  await poll(view);
+  assert.equal(runs(logs.auto).length, 2, "automatic runs on a poll");
+  await click(view, "tab-1"); await until(() => !view.ctx.loading && !view.ctx.execing, "open tab");
+  assert.equal(runs(logs.open).length, 2, "on open runs on opening");
+  await poll(view);
+  assert.equal(runs(logs.open).length, 2, "on open does not run on a poll");
+  await click(view, "tab-0"); await until(() => !view.ctx.loading, "manual tab");
+  await poll(view);
+  assert.equal(runs(logs.manual).length, 0, "manual does not run on opening or polls");
+  assert.equal(view.output, null);
+  render(view);
+  assert.match(UI.labels.get("tab-idle"), /press Refresh/);
+  await click(view, "tab-refresh"); await until(() => !view.ctx.loading && !view.ctx.execing && view.output, "manual run");
+  assert.equal(runs(logs.manual).length, 1);
+  assert.equal(H.runs.length, 0, "no refresh starts a terminal command");
+});
+
+test("a tab command never starts for a worktree that is no longer shown, and overlapping refreshes run one at a time", async () => {
+  const { dir, app } = workspace();
+  const other = join(dir, "code", "other"), log = join(dir, "run.log");
+  const view = await mountIn(app, app);
+  await newTab(view, (e) => logTab(e, "Log", log, "auto"));
+  assert.deepEqual(runs(log), [app]);
+  // Held just before the command would start (the PATH check), then the worktree changes.
+  const gate = hold((args) => args[0] === "-c" && args[1].includes("command -v"));
+  view.refresh(cx, "manual");
+  await until(() => gate.hit, "held before the command");
+  const old = view.ctx;
+  await cd(view, app, other);
+  await until(() => view.ctx.self?.root === other && !view.ctx.loading && !view.ctx.execing, "other shown");
+  gate.release(); await until(() => !old.loading && !old.execing, "old refresh finished");
+  assert.deepEqual(runs(log), [app, other], "nothing more ran in the old worktree");
+  // Three Refresh clicks while the command runs: they wait for it, and only the newest runs.
+  const slow = hold((args) => args[0] === "-c" && args[1].startsWith("pwd"));
+  await click(view, "tab-refresh");
+  await until(() => slow.hit, "first run held");
+  await click(view, "tab-refresh"); await click(view, "tab-refresh");
+  slow.release();
+  await until(() => !view.ctx.loading && !view.ctx.execing, "settled");
+  assert.deepEqual(runs(log), [app, other, other, other], "the running command and the newest request, not three");
+  // A request overtaken before its command starts starts nothing.
+  const early = hold((args) => args[0] === "-c" && args[1].includes("command -v"));
+  await click(view, "tab-refresh");
+  await until(() => early.hit, "held before the command");
+  await click(view, "tab-refresh");
+  early.release();
+  await until(() => !view.ctx.loading && !view.ctx.execing, "settled again");
+  assert.equal(runs(log).length, 5, "one more run, not two");
+});
+
+test("review-actions.json from earlier versions: its actions stay in the Review menu, shown before they run, file untouched", async () => {
+  const { app } = workspace();
+  const file = join(H.appHome, "data", "linked-changes", "review-actions.json");
+  mkdirSync(dirname(file), { recursive: true });
+  const text = JSON.stringify({ version: 1, actions: [{ name: "Old review", command: "/bin/echo", args: ["{{merge_base}}"], modes: ["all"] }] });
+  writeFileSync(file, text);
+  const view = await mountIn(app, app);
+  await click(view, "review-menu-button");
+  await click(view, "review-legacy-0");
+  await until(() => view.pending, "pending");
+  assert.equal(view.pending.action.name, "Old review");
+  assert.equal(H.runs.length, 0, "nothing runs before Run");
+  await click(view, "review-run");
+  await until(() => H.runs.length, "tab.new");
+  assert.equal(H.runs[0][1].argv[0], "/bin/echo");
+  assert.equal(readFileSync(file, "utf8"), text);
+});
+
+test("a diff tab hides the panel's totals and shows its own scope; Copy output copies it", async () => {
+  const { app } = workspace();
+  const view = await mountIn(app, app);
+  await newTab(view, (e) => setTab(e, "Echo", "/bin/echo", "hi", "text"));
+  assert.match(view.output.scope, / all: merge base \w{10} .* → working tree, untracked files included/);
+  let copied = null;
+  cx.write_to_clipboard = (t) => { copied = t; };
+  await click(view, "tab-copy");
+  assert.equal(copied, "hi\n");
+  delete cx.write_to_clipboard;
 });
 
 test("an invalid diff-tabs.json is reported and adds no tabs", async () => {

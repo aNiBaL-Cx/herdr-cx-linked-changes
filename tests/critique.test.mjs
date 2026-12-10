@@ -1,0 +1,51 @@
+// Unit tests for the Critique review reader's freshness check. Run: npm test
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { changedLines, compare, freshness, skipped } from "../mods/linked-changes/critique.js";
+
+const diff = (...files) => files.map(([path, body]) => `diff --git ${path} ${path}\nindex 1..2 100644\n--- ${path}\n+++ ${path}\n${body}`).join("\n");
+const hunk = (filename, lines, hunkIndex = 0) => ({ filename, hunkIndex, lines });
+
+test("changed lines: per file, in order, context and headers left out, deletions under the old name", () => {
+  const d = diff(["a.js", "@@ -1,3 +1,3 @@\n keep\n-old\n+new\n--- not a header\n"]) + "\ndiff --git gone.js gone.js\ndeleted file mode 100644\n--- gone.js\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n";
+  assert.deepEqual([...changedLines(d)], [["a.js", ["-old", "+new", "--- not a header"]], ["gone.js", ["-x"]]]);
+});
+
+test("files Critique leaves out are left out of the comparison", () => {
+  assert.equal(skipped("web/package-lock.json"), true);
+  assert.equal(skipped("Gemfile.lock"), true);
+  assert.equal(skipped("types/api.d.ts"), true);
+  assert.equal(skipped("src/app.ts"), false);
+  assert.deepEqual([...changedLines(diff(["yarn.lock", "@@ -1 +1 @@\n-a\n+b\n"]))], []);
+});
+
+test("freshness: identical changes are current, whatever the context or line numbers", () => {
+  const d = diff(["a.js", "@@ -10,4 +10,4 @@\n ctx\n ctx\n-old\n+new\n"]);
+  assert.equal(freshness([hunk("a.js", [" ctx", "-old", "+new"])], d).state, "current");
+});
+
+test("freshness: a change moved to an unrelated file is out of date (file identity counts)", () => {
+  const d = diff(["b.js", "@@ -1 +1 @@\n-old\n+new\n"]);
+  const r = compare([hunk("a.js", ["-old", "+new"])], d);
+  assert.deepEqual(r, { changed: [], unseen: ["b.js"], gone: ["a.js"] });
+  assert.equal(freshness([hunk("a.js", ["-old", "+new"])], d).state, "stale");
+});
+
+test("freshness: a new change, a repeated line and reordered hunks are out of date", () => {
+  const was = [hunk("a.js", ["+x"])];
+  assert.deepEqual(compare(was, diff(["a.js", "@@ -1 +1,2 @@\n+x\n+y\n"])).changed, ["a.js"], "new line");
+  assert.deepEqual(compare(was, diff(["a.js", "@@ -1 +1,2 @@\n+x\n+x\n"])).changed, ["a.js"], "repeated line");
+  const two = [hunk("a.js", ["+second"], 1), hunk("a.js", ["+first"], 0)];
+  assert.equal(compare(two, diff(["a.js", "@@ -1 +1 @@\n+first\n@@ -9 +9 @@\n+second\n"])).changed.length, 0, "hunks sorted by index");
+  assert.deepEqual(compare(two, diff(["a.js", "@@ -1 +1 @@\n+second\n@@ -9 +9 @@\n+first\n"])).changed, ["a.js"], "order counts");
+  assert.match(freshness(was, diff(["a.js", "@@ -1 +1 @@\n+x\n"], ["c.js", "@@ -1 +1 @@\n+z\n"])).text, /1 file with changes it did not see \(c\.js\)/);
+});
+
+test("freshness: an empty diff after the base moved means the reviewed changes no longer differ", () => {
+  assert.match(freshness([hunk("a.js", ["+x"])], "").text, /1 file it reviewed no longer differ \(a\.js\)/);
+});
+
+test("freshness: a hunk without a file name or lines throws, so the reader says unknown", () => {
+  assert.throws(() => compare([{ lines: ["+x"] }], ""), /hunk 1 has no file name or lines/);
+  assert.throws(() => compare([{ filename: "a.js", lines: "+x" }], ""), /hunk 1 has no file name or lines/);
+});

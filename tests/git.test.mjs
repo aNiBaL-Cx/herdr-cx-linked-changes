@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collect, scan, resolveBase, fileDiff, readConfig, gitDirOf, save, repositories, readScopes, scopeOf, saveScope, CONFIG_FILE, splitArgs, joinArgs, expand, checkAction, readTabs, saveTabs, fetchBase, reviewContext, scopeLine, diffCommand, hasCommand } from "../mods/linked-changes/git.js";
+import { collect, scan, resolveBase, fileDiff, readConfig, gitDirOf, save, repositories, readScopes, scopeOf, saveScope, CONFIG_FILE, splitArgs, joinArgs, expand, checkAction, readTabs, saveTabs, readActions, policyOf, fetchBase, reviewContext, scopeLine, diffCommand, hasCommand } from "../mods/linked-changes/git.js";
 
 const home = realpathSync(tmpdir());
 const io = {
@@ -458,6 +458,9 @@ test("diff tabs file: persists, keeps order, refuses bad entries and stale write
       [{ ...stat, args: ["{{sha}}"] }, /Unknown placeholder/],
       [{ ...stat, format: "html" }, /"format" must be one of/],
       [{ ...ai, run: { ...ai.run, command: "./x" } }, /its terminal command: .*not a path inside the worktree/],
+      [{ ...stat, refresh: "always" }, /"refresh" must be one of manual, open, auto/],
+      [{ name: "R", reader: "other", format: "markdown" }, /"reader" must be one of critique/],
+      [{ name: "R", reader: "critique", command: "sh", format: "markdown" }, /a reader tab has no command/],
     ]) await assert.rejects(saveTabs(writer, file, s.text, [bad]), why);
     assert.deepEqual((await readTabs(io, file)).tabs, [ai, stat]);
 
@@ -570,4 +573,22 @@ test("missing executables are detected; nothing else decides", async () => {
     assert.equal(await hasCommand(io, "/no/such/program", api), false);
     assert.equal(checkAction({ name: "n", command: "~/bin/x", args: [] }).command, "~/bin/x");
   } finally { w.done(); }
+});
+
+test("diff tabs: refresh policy defaults, reader tabs, and the legacy actions file is only read", async () => {
+  assert.equal(policyOf({ command: "git" }), "manual");
+  assert.equal(policyOf({ reader: "critique" }), "auto");
+  assert.equal(policyOf({ command: "git", refresh: "open" }), "open");
+  const w = workspace();
+  try {
+    const file = join(w.dir, "diff-tabs.json"), reader = { name: "Critique", reader: "critique", format: "markdown", refresh: "auto" };
+    await saveTabs(writer, file, null, [reader]);
+    assert.deepEqual((await readTabs(io, file)).tabs, [reader]);
+    const legacy = join(w.dir, "review-actions.json"), text = JSON.stringify({ version: 1, actions: [{ name: "Old", command: "critique", args: ["{{merge_base}}"], fetch: true, modes: ["all"] }] });
+    writeFileSync(legacy, text);
+    assert.deepEqual((await readActions(io, legacy)).actions.map((a) => [a.name, a.fetch]), [["Old", true]]);
+    assert.equal(readFileSync(legacy, "utf8"), text, "unchanged");
+    writeFileSync(legacy, JSON.stringify({ actions: [{ name: "Bad", command: "./x", args: [] }] }));
+    await assert.rejects(readActions(io, legacy), /review-actions\.json: "Bad": the executable must be/);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });

@@ -76,11 +76,11 @@ Each mode shows the **net** difference between two states, not a history. A chan
 
 **+**, after the three modes, adds a tab of your own: a command the panel runs in the shown worktree, its output shown in place of the file list and diff.
 
-![A Critique review tab, with its Run Critique review button](docs/diff-tab-critique.png)
+![A Critique review tab, with its New review with Claude button](docs/diff-tab-critique.png)
 
 ![The diff tab form with a Preview of the Commits template](docs/diff-tab-form.png)
 
-- The form has a tab name, a command line and **Show as**. A new tab starts from a template chip; change anything before saving.
+- The form has a tab name, a command line, **Refresh** and **Show as**. A new tab starts from a template chip; change anything before saving.
 - **Show as** Diff shows a unified diff with colours and line numbers, Text shows the lines as they are, Markdown renders them.
 - **Preview** runs the command once and shows its first lines in the form, so a wrong command shows before you save.
 - The form flags `--color`, whose ANSI codes show as noise: use `--no-color`.
@@ -96,8 +96,14 @@ Each mode shows the **net** difference between two states, not a history. A chan
 | `{{mode}}` | `all` |
 
 - The command line is split on spaces; quote an argument that holds spaces. Its first word is a program name found on Herdr's `PATH`, or an absolute (or `~/`) path; a missing one is reported and nothing runs. The program and the arguments are passed as a list, never as a shell line: a value with spaces, quotes, `$(…)` or `;` stays one argument. An unknown placeholder, or one with no value (`{{branch}}` on a detached `HEAD`), is an error.
-- The command runs when you open the tab, on **Refresh**, and on every panel refresh while the tab is shown. It runs only in the shown worktree, not in linked ones, with a 30 s limit.
-- **Edit** in the tab reopens the form, which also has **Remove**; its tooltip shows the command. The **×** on a tab removes it at once.
+- **Refresh** sets when the panel runs the command:
+  - **Manual**, the default for a command you type: only when you press **Refresh** in the tab.
+  - **On open**: also when you open the tab, and when the shown worktree changes.
+  - **Automatic**: also on every panel refresh while the tab is shown, as files change. The Git templates and the Critique reader use it.
+- The command runs only in the shown worktree, not in linked ones, with a 30 s limit. One command runs at a time per worktree: a refresh asked for meanwhile waits, and runs only if it is still the newest. A refresh that a worktree change made obsolete starts nothing.
+- Above the output, a line states what the output describes: repository, branch, comparison base, merge base and scope, with when it ran. The header's file count and line totals describe the file list of every linked worktree, so a diff tab hides them.
+- **Copy output** (the copy icon) copies the tab's output. **Edit** reopens the form; its tooltip shows the command. Deleting a tab is only in the form: **Delete tab**, then a second click to confirm. A tab in the bar has no close icon.
+- Modes and tabs scroll sideways in a narrow panel; a long tab name is cut short, with the full name in its tooltip. Copy and Review stay at the right.
 - **+ Add terminal button**, optional: a second command line, with a button label. The tab gets that button: it starts the command in a new terminal tab of the shown worktree, in the All mode, after the usual confirmation. Use it for what the tab shows but is slow or paid to make, such as an AI review.
 - Tabs are saved in `~/.config/herdr-app/data/linked-changes/diff-tabs.json` and shared by every panel. A file that is not valid is reported and never overwritten.
 - Only programs that print text and exit work. Interactive programs, pagers and ANSI colours do not.
@@ -109,9 +115,25 @@ Each mode shows the **net** difference between two states, not a history. A chan
 | Stat | `git diff --stat --no-color {{merge_base}}` | text |
 | Word diff | `git diff --word-diff=plain --no-color --no-ext-diff {{merge_base}}` | text |
 | Commits | `git log --oneline --no-color {{merge_base}}..HEAD` | text |
-| Critique review | `sh -c <script> critique-review {{worktree}}` | markdown |
+| Critique review | none: the mod reads the saved review itself | markdown |
 
-The git templates compare tracked files only: untracked files are not in `git diff`. **Critique review** prints, as Markdown, the newest completed review that `critique review` saved in `~/.critique/reviews/` for the worktree. A line **Out of date** at the top counts the hunks whose added or removed lines the current All diff, untracked files included, no longer has. It needs `jq`. The template's terminal command, **Run Critique review**, makes the review: a short `sh -c` script that runs `critique review {{merge_base}} --agent claude` with `CLAUDE_CODE_EXECUTABLE` set to your `claude`, so Critique's adapter uses your Claude Code rather than the old one it bundles. It runs in the terminal tab, whose login shell has your `PATH` (Herdr's own may lack `~/.bun/bin`). The tab picks the new review up on its next refresh. Edit the script to use another agent or model.
+The git templates compare tracked files only: untracked files are not in `git diff`.
+
+### Critique review: reading a review, and making one
+
+The **Critique review** tab only reads. It shows, as Markdown, the newest completed review that `critique review` saved in `~/.critique/reviews/` for the worktree, with the time it was made. It runs no command, no AI and nothing paid, so it refreshes on its own. It needs no `jq` or other tool besides `git`.
+
+Above the review, one line says whether it still describes the worktree:
+
+- **Current**: for every file, the added and removed lines the review saw are the lines `git diff <merge base>` has now, in the same order.
+- **Out of date**: names the files whose changes differ, files with changes the review did not see, and reviewed files that no longer differ. A repeated line, a change moved to another file and a moved base all count.
+- **Review freshness unknown**: the review file or `git diff` could not be read; the reason follows.
+
+A review file that cannot be parsed is named, a newer review still running is mentioned, and a missing folder is said as such: none of these shows as "no review". Critique leaves untracked files out of a review; the tab counts them.
+
+Making a review is a separate, explicit step: the tab's **New review with Claude** button. It shows the command and its scope, and starts only after **Run**, in a new terminal tab. It runs a short `sh -c` script: `critique review {{merge_base}} --agent claude`, with `CLAUDE_CODE_EXECUTABLE` set to your `claude`, so Critique's adapter uses your Claude Code rather than the old one it bundles. The terminal's login shell has your `PATH` (Herdr's own may lack `~/.bun/bin`). The tab picks the new review up on its next refresh. Edit the script to use another agent or model. No refresh ever starts it.
+
+Limits of the freshness check: a Critique review file records no base commit, so the check compares content. Moving a change within a file with no text change, or changes in files Critique skips (lockfiles, `.d.ts`, `.min.js` and similar, as of Critique 0.5.0), go unnoticed.
 
 ## Which worktrees are shown
 
@@ -209,6 +231,9 @@ A repository with no commits compares against the empty tree.
 |---|---|
 | Git diff | Built in. Opens the diff of the active mode in git's own pager. |
 | Git diff · fetch base first | The same, after fetching the worktree's base. |
+| From `review-actions.json` | Actions saved by an earlier version, if that file has any. Each shows its command, the worktree and its scope, and runs only after **Run**; `"fetch": true` fetches the base first. |
+
+The header of the actions names the mode and the worktree they run on. `review-actions.json` is only read: the mod never changes or deletes it. Move an action to a diff tab's terminal button to keep it with the tab, then delete it from the file yourself.
 
 ### Built-in Git diff
 
@@ -232,8 +257,8 @@ If the base is not a branch of one of the repository's remotes (a local branch, 
 
 ### Security and privacy
 
-- A review starts only from a click, and a diff tab's terminal command only after its confirmation. A diff tab's own command runs without confirmation, but only while you show that tab: you wrote it yourself in the diff tab form.
-- Commands come only from `diff-tabs.json` in Herdr's data folder. Repository files and a worktree's `linked-changes.json` cannot add or change one. A relative path as the executable is refused, since it would run a file out of the worktree under review.
+- A review starts only from a click, and a diff tab's terminal command only after its confirmation; no refresh starts one. A diff tab's own command runs without confirmation, but only while you show that tab and as its **Refresh** setting says: you wrote it yourself in the diff tab form, and a typed command starts as Manual.
+- Commands come only from `diff-tabs.json` (and the older `review-actions.json`) in Herdr's data folder. Repository files and a worktree's `linked-changes.json` cannot add or change one. A relative path as the executable is refused, since it would run a file out of the worktree under review.
 - **AI review tools may send your source code to the provider they are configured with.** The mod sends nothing itself and uploads no diff. Read what a tool does before adding it to a tab, and avoid options that publish a hosted preview (Critique's `--web`) unless you mean to.
 - No elevated permissions, no staging, commits, pushes or automated fixes.
 
@@ -281,4 +306,4 @@ Tested with Herdr 0.1.20.
 
 `npm run typecheck` needs Herdr installed and network access for `npx`. It copies `herdr.d.ts` and `gpui-kit.d.ts` from `${HERDR_APP_HOME:-$HOME/.config/herdr-app}` into `mods/linked-changes/` (gitignored) and runs `tsc` 5 with `--strict false`. CI does not run it, because the declaration files are not in this repository..
 
-The tests build throwaway repositories and worktrees in a temp folder and cover discovery, links, back-links, excludes, the three modes, bases and fallbacks, saving, repository scope (including the number of `git worktree list` runs), and commands: argument splitting and placeholder expansion, the diff tabs file, the built-in diff in all three modes in a worktree with spaces in its path, per-worktree bases, fetch and its failures, and missing programs. `tests/context.test.mjs` runs the context resolver on sanitised `focused()`/`panes()`/`spaces()` snapshots from a live Herdr (`tests/fixtures`). `tests/view.test.mjs` drives the view through mocked `herdr`, `gpui-kit` and `gpui-base` modules (`tests/mocks`): mounting, the three editors and Escape, the `checking()` guard, and what a context change does to an open form. It does not exercise real GPUI rendering or native key delivery, so check those by hand in Herdr.
+The tests build throwaway repositories and worktrees in a temp folder and cover discovery, links, back-links, excludes, the three modes, bases and fallbacks, saving, repository scope (including the number of `git worktree list` runs), and commands: argument splitting and placeholder expansion, the diff tabs file and its refresh policies, the Critique reader's freshness check (`tests/critique.test.mjs`), the built-in diff in all three modes in a worktree with spaces in its path, per-worktree bases, fetch and its failures, and missing programs. `tests/context.test.mjs` runs the context resolver on sanitised `focused()`/`panes()`/`spaces()` snapshots from a live Herdr (`tests/fixtures`). `tests/view.test.mjs` drives the view through mocked `herdr`, `gpui-kit` and `gpui-base` modules (`tests/mocks`): mounting, the three editors and Escape, the `checking()` guard, and what a context change does to an open form. It does not exercise real GPUI rendering or native key delivery, so check those by hand in Herdr.

@@ -370,12 +370,23 @@ async function saveList(io, file, text, key, check, items) {
 //       "args": ["diff", "--stat", "{{merge_base}}"], "format": "text" }] }
 // `format`: "diff" (coloured unified diff), "text" or "markdown". `run`, optional, `{ name, command,
 // args }`: a command the tab's button starts in a new terminal tab after its confirmation, to make
-// what the tab shows when that is slow or paid (an AI review, say).
+// what the tab shows when that is slow or paid (an AI review, say). `refresh`: when the panel runs
+// the tab's command: "manual" (only on Refresh; the default), "open" (also when the tab is opened
+// or the worktree changes) or "auto" (also whenever the panel refreshes). `reader`: "critique"
+// instead of `command` and `args`: the mod reads the newest saved Critique review itself.
 
 export const FORMATS = ["diff", "text", "markdown"];
+export const REFRESH = ["manual", "open", "auto"];
+export const READERS = ["critique"];
+export const policyOf = (tab) => tab.refresh ?? (tab.reader ? "auto" : "manual");
 
 export function checkTab(t) {
-  checkAction(t);
+  if (t?.reader !== undefined) {
+    if (typeof t.name !== "string" || !t.name.trim()) throw new Error("a tab has no name");
+    if (!READERS.includes(t.reader)) throw new Error(`"${t.name}": "reader" must be one of ${READERS.join(", ")}`);
+    if (t.command !== undefined || t.args !== undefined) throw new Error(`"${t.name}": a reader tab has no command`);
+  } else checkAction(t);
+  if (t.refresh !== undefined && !REFRESH.includes(t.refresh)) throw new Error(`"${t.name}": "refresh" must be one of ${REFRESH.join(", ")}`);
   if (!FORMATS.includes(t.format)) throw new Error(`"${t.name}": "format" must be one of ${FORMATS.join(", ")}`);
   if (t.run !== undefined) {
     try { checkAction(t.run); } catch (e) { throw new Error(`"${t.name}", its terminal command: ${e.message}`); }
@@ -385,6 +396,10 @@ export function checkTab(t) {
 
 export const readTabs = (io, file) => readList(io, file, "tabs", checkTab);
 export const saveTabs = (io, file, text, tabs) => saveList(io, file, text, "tabs", checkTab, tabs);
+
+// The review actions file this mod used before diff tabs. Only read, never written: its actions
+// stay in the Review menu.
+export const readActions = (io, file) => readList(io, file, "actions", checkAction);
 
 // Updates the remote-tracking branch `ref` names ("upstream/feat/x": remote upstream, branch
 // feat/x). Only ever called for the built-in diff that asks for it. Throws when `ref` is not a branch
