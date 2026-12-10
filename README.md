@@ -42,6 +42,7 @@ It never commits, stages, pushes, switches branches or fixes code. The only thin
 - An independent comparison base for every worktree, for branches stacked on another branch.
 - Visible bases: fallbacks and missing bases are flagged, never hidden.
 - Copy the changed paths, or the whole feature diff for a coding agent to review.
+- Diff tabs: your own commands (`git diff -w`, `git diff --stat`, a Critique review…) whose output the panel shows in a tab next to the modes.
 - A **Review** menu on every worktree: a built-in Git diff, or a command you configured, in a new terminal tab.
 
 ## Install
@@ -70,6 +71,29 @@ To use it in a layout of your own, set the Changes block's content to `"mod": "l
 The mode applies to every worktree, to the totals and to the diff of the selected file. It stays selected across refreshes and focus changes.
 
 Each mode shows the **net** difference between two states, not a history. A change committed and then undone in the working tree shows in Committed, and not in All.
+
+## Diff tabs
+
+**+**, after the three modes, adds a tab of your own: a command the panel runs in the shown worktree, its output shown in place of the file list and diff.
+
+- The form has a tab name, an executable, its arguments and an output format. A template fills them in; change anything before saving.
+- **Output** `diff` shows a unified diff with colours and line numbers, `text` shows the lines as they are, `markdown` renders them.
+- Arguments take the review placeholders, with the All mode's values: `{{repo}} {{worktree}} {{branch}} {{base}} {{merge_base}} {{mode}}`.
+- The command runs when you open the tab, on **Refresh**, and on every panel refresh while the tab is shown. It runs only in the shown worktree, not in linked ones, with a 30 s limit.
+- **Edit** in the tab reopens the form, which also has **Remove**.
+- Tabs are saved in `diff-tabs.json`, in the same folder as `review-actions.json`, and shared by every panel.
+- Only programs that print text and exit work. Interactive programs, pagers and ANSI colours do not.
+- Diff tabs are hidden on a remote machine.
+
+| Template | Command | Output |
+|---|---|---|
+| Ignore whitespace | `git diff -w --no-color --no-ext-diff {{merge_base}}` | diff |
+| Stat | `git diff --stat --no-color {{merge_base}}` | text |
+| Word diff | `git diff --word-diff=plain --no-color --no-ext-diff {{merge_base}}` | text |
+| Commits | `git log --oneline --no-color {{merge_base}}..HEAD` | text |
+| Critique review | `sh -c <script> critique-review {{worktree}}` | markdown |
+
+The git templates compare tracked files only: untracked files are not in `git diff`. **Critique review** prints, as Markdown, the newest completed review that `critique review` saved in `~/.critique/reviews/` for the worktree. It needs `jq`, and it never runs Critique: make the review with a review action ("Critique with Claude" below), then refresh the tab.
 
 ## Which worktrees are shown
 
@@ -244,16 +268,6 @@ Herdr's `PATH` may not hold the folder Critique is installed in (for example `~/
 
 Critique (0.1.140 to 0.5.0) starts its Claude agent with the deprecated `@zed-industries/claude-code-acp`, which bundles an old Claude Code that may not reach your models. When the review stops with `There's an issue with the selected model`, add `CLAUDE_CODE_EXECUTABLE=<path to claude>` after the `PATH=` argument so it uses your installed Claude Code.
 
-### Critique tab
-
-**Critique**, after the three modes, shows the newest Critique review of the shown worktree in place of the diff: each section's explanation, then the hunks it covers. Reviews are read from the files `critique review` saves in `~/.critique/reviews/`, matched on the worktree's folder; the panel never runs Critique on its own.
-
-- **Refresh** runs the review action whose command line runs `critique review` (such as "Critique with Claude" above), with the usual confirmation, in a new terminal tab. The tab updates when the review is saved.
-- With no such action, the button opens **Configure review actions…**.
-- **Out of date** means the review covers added or removed lines that the current All diff no longer has: something changed after the review.
-- A newer review still being written, and saved reviews in a format the panel does not know (a newer Critique), are announced instead of shown.
-- The tab is hidden on a remote machine. It reads the All mode's worktrees.
-
 ### Fetch base first
 
 Off by default, per action. When on, starting the review runs `git fetch <remote> <branch>` for the worktree's effective base, then works the merge base out again. The remote and branch come from the base itself (`upstream/release/2` fetches `release/2` from `upstream`); nothing assumes `origin` or `main`.
@@ -262,8 +276,8 @@ If the base is not a branch of one of the repository's remotes (a local branch, 
 
 ### Security and privacy
 
-- Nothing runs on its own. A review starts only from a click, and a configured command only after its confirmation.
-- Commands come only from `review-actions.json` in Herdr's data folder. Repository files and a worktree's `linked-changes.json` cannot add or change one. A relative path as the executable is refused, since it would run a file out of the worktree under review.
+- A review starts only from a click, and a configured command only after its confirmation. A diff tab's command runs without confirmation, but only while you show that tab: you wrote it yourself in the diff tab form.
+- Commands come only from `review-actions.json` and `diff-tabs.json` in Herdr's data folder. Repository files and a worktree's `linked-changes.json` cannot add or change one. A relative path as the executable is refused, since it would run a file out of the worktree under review.
 - **AI review tools may send your source code to the provider they are configured with.** The mod sends nothing itself and uploads no diff. Read what a tool does before adding it, and avoid options that publish a hosted preview (Critique's `--web`) unless you mean to.
 - No elevated permissions, no staging, commits, pushes or automated fixes.
 

@@ -347,24 +347,45 @@ export function checkAction(a) {
   return a;
 }
 
-export async function readActions(io, file) {
+// A JSON list of `key` in `file`, each checked by `check`. A missing file is an empty list.
+async function readList(io, file, key, check) {
   const text = await io.read(file).catch(() => null);
-  if (text === null) return { file, text, actions: [] };
+  if (text === null) return { file, text, [key]: [] };
   const name = tilde(file, io.home);
   let data;
   try { data = JSON.parse(text); } catch (e) { throw new Error(`${name} is not valid JSON (${e.message}); fix or delete it`); }
-  if (!data || !Array.isArray(data.actions)) throw new Error(`${name} has no "actions" list; fix or delete it`);
-  try { data.actions.forEach(checkAction); } catch (e) { throw new Error(`${name}: ${e.message}`); }
-  return { file, text, actions: data.actions };
+  if (!data || !Array.isArray(data[key])) throw new Error(`${name} has no "${key}" list; fix or delete it`);
+  try { data[key].forEach(check); } catch (e) { throw new Error(`${name}: ${e.message}`); }
+  return { file, text, [key]: data[key] };
 }
 
 // Replaces the list. Refuses when the file changed since `text` was read or is not valid.
-export async function saveActions(io, file, text, actions) {
-  actions.forEach(checkAction);
-  const now = await readActions(io, file);
+async function saveList(io, file, text, key, check, items) {
+  items.forEach(check);
+  const now = await readList(io, file, key, check);
   if (now.text !== text) throw new Error(`${tilde(file, io.home)} changed since the editor opened; reopen it`);
-  await io.write(file, JSON.stringify({ version: 1, actions }, null, 2) + "\n", text);
+  await io.write(file, JSON.stringify({ version: 1, [key]: items }, null, 2) + "\n", text);
 }
+
+export const readActions = (io, file) => readList(io, file, "actions", checkAction);
+export const saveActions = (io, file, text, actions) => saveList(io, file, text, "actions", checkAction, actions);
+
+// ---- Diff tabs: commands the panel itself runs on the shown worktree, their output shown in a
+// tab of their own. Same trust as review actions: one file in Herdr's data folder.
+//   { "version": 1, "tabs": [{ "name": "Stat", "command": "git",
+//       "args": ["diff", "--stat", "{{merge_base}}"], "format": "text" }] }
+// `format`: "diff" (coloured unified diff), "text" or "markdown".
+
+export const FORMATS = ["diff", "text", "markdown"];
+
+export function checkTab(t) {
+  checkAction(t);
+  if (!FORMATS.includes(t.format)) throw new Error(`"${t.name}": "format" must be one of ${FORMATS.join(", ")}`);
+  return t;
+}
+
+export const readTabs = (io, file) => readList(io, file, "tabs", checkTab);
+export const saveTabs = (io, file, text, tabs) => saveList(io, file, text, "tabs", checkTab, tabs);
 
 // Updates the remote-tracking branch `ref` names ("upstream/feat/x": remote upstream, branch
 // feat/x). Only ever called for an action that asks for it. Throws when `ref` is not a branch

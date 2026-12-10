@@ -6,9 +6,9 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { H } from "herdr";
 import { UI } from "gpui-kit";
 import { inputs, markdowns } from "gpui-base";
@@ -348,6 +348,7 @@ test("a nested worktree with each form open keeps the form and shows the notice"
     scope: async (view) => { await click(view, "scope-edit"); await until(() => view.scopeEditor, "scope"); return () => view.scopeEditor; },
     links: async (view) => { await click(view, "links-edit"); await until(() => view.editor, "links"); return () => view.editor; },
     actions: async (view) => { view.editActions(cx); await until(() => view.actionsEditor, "actions"); return () => view.actionsEditor; },
+    tab: async (view) => { await click(view, "tab-new"); await until(() => view.tabEditor, "tab"); return () => view.tabEditor; },
     pending: async (view) => { view.pending = { g: view.groups[0], action: { name: "x" }, mode: "all", c: { worktree: view.ctx.self.root }, argv: ["x"], space: "sp" }; return () => view.pending; },
   };
   for (const [name, open] of Object.entries(forms)) {
@@ -432,52 +433,95 @@ test("a pending review opens its tab in the space it was started from", async ()
   assert.equal(H.runs[0][1].folder, app);
 });
 
-// The Critique tab: the newest saved review of the shown worktree, checked against the current diff.
-function saveReview(app, lines, o = {}) {
-  const dir = join(H.home, ".critique", "reviews");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, `${o.id ?? "r1"}.json`), JSON.stringify({ id: o.id ?? "r1", createdAt: 1, updatedAt: o.updatedAt ?? Date.now(), status: "completed", cwd: app, agent: "claude", title: "Add two",
-    hunks: [{ id: 1, filename: "a.txt", hunkIndex: 0, oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, lines, rawDiff: "" }],
-    reviewYaml: { hunks: [{ hunkIds: [1], markdownDescription: "## Adds a second line" }] } }, null, 2));
+// Diff tabs: commands the panel runs on the shown worktree, configured with the + button.
+const TABS = () => join(H.appHome, "data", "linked-changes", "diff-tabs.json");
+async function newTab(view, fill) {
+  mkdirSync(H.appHome, { recursive: true });
+  await click(view, "tab-new");
+  await until(() => view.tabEditor, "tab editor");
+  render(view);
+  await fill(view.tabEditor);
+  await click(view, "tab-save");
+  await until(() => !view.tabEditor && view.view === "tab" && view.output && !view.ctx.loading, "tab output").catch((e) => { throw new Error(`${e.message}: ${view.tabEditor?.error}`); });
+  render(view);
 }
-const showCritique = async (view) => { await click(view, "mode-critique"); await until(() => view.critique && !view.ctx.loading, "critique loaded"); render(view); };
+const setTab = (e, name, command, args, format) => { e.name.set_value(name); e.command.set_value(command); e.args.set_value(args); e.format = format; };
 
-test("Critique tab shows the newest review of the worktree, then a mode click goes back to the diff", async () => {
+test("+ with a template saves a diff tab and shows its diff; a mode click goes back to the file diff", async () => {
   const { app } = workspace();
-  saveReview(app, [" one", "+two"]);
   const view = await mountIn(app, app);
-  view.setMode("uncommitted", cx); await until(() => !view.ctx.loading, "uncommitted");
-  await showCritique(view);
-  assert.equal(view.view, "critique");
-  assert.equal(view.mode, "all", "the tab reads the All mode's worktrees");
-  assert.equal(view.critique.review.title, "Add two");
-  assert.equal(view.critique.stale, 0);
-  assert.equal(markdowns.get("critique-md-0"), "## Adds a second line");
-  assert.ok(H.watches.some((w) => w.dir === join(H.home, ".critique", "reviews")), "watches the reviews folder");
-  await click(view, "mode-committed");
+  await newTab(view, async () => { await click(view, "tab-template-0"); });
+  const saved = JSON.parse(readFileSync(TABS(), "utf8"));
+  assert.deepEqual(saved.tabs.map((x) => [x.name, x.format]), [["Ignore whitespace", "diff"]]);
+  assert.equal(view.tab, "Ignore whitespace");
+  assert.equal(view.output.error, null);
+  assert.ok(view.rows.some((r) => r.kind === "+" && r.text === "two" && r.number === 2), "added line, numbered");
+  assert.ok(view.rows.some((r) => r.kind === "" && r.text.startsWith("+++ ")), "file header is not an added line");
+  assert.ok(UI.clicks.get("tab-0"), "the tab is in the bar");
+  await click(view, "mode-all");
   assert.equal(view.view, "diff");
+  await until(() => !view.ctx.loading && view.rows.length, "file diff");
+  assert.ok(view.rows.some((r) => r.kind === "@"));
 });
 
-test("Critique tab flags a review older than the current changes", async () => {
+test("a text tab shows lines as they are, a markdown tab renders, Edit renames and Remove goes back", async () => {
   const { app } = workspace();
-  saveReview(app, [" one", "+three"]);
   const view = await mountIn(app, app);
-  await showCritique(view);
-  assert.equal(view.critique.stale, 1);
+  await newTab(view, (e) => setTab(e, "Stat", "git", "diff --stat {{merge_base}}", "text"));
+  assert.ok(view.rows.length && view.rows.every((r) => r.kind === "t"));
+  assert.ok(view.rows.some((r) => r.text.includes("a.txt")));
+  await newTab(view, (e) => setTab(e, "Notes", "/bin/echo", "'# On {{branch}}'", "markdown"));
+  assert.equal(markdowns.get("tab-md"), "# On main\n");
+  assert.equal(view.rows.length, 0);
+  await click(view, "tab-edit");
+  await until(() => view.tabEditor, "edit");
+  assert.equal(view.tabEditor.args.value(), "'# On {{branch}}'");
+  view.tabEditor.name.set_value("Branch");
+  await click(view, "tab-save");
+  await until(() => view.tab === "Branch" && view.output && !view.ctx.loading, "renamed");
+  assert.deepEqual(JSON.parse(readFileSync(TABS(), "utf8")).tabs.map((x) => x.name), ["Stat", "Branch"]);
+  await click(view, "tab-edit");
+  await until(() => view.tabEditor, "edit again");
+  await click(view, "tab-remove");
+  await until(() => !view.tabEditor && view.view === "diff", "removed");
+  assert.deepEqual(JSON.parse(readFileSync(TABS(), "utf8")).tabs.map((x) => x.name), ["Stat"]);
 });
 
-test("Critique tab with no review: Refresh opens the actions editor, or runs the critique review action", async () => {
+test("diff tab errors: duplicate name not saved, a failing command and a missing program are shown", async () => {
   const { app } = workspace();
   const view = await mountIn(app, app);
-  await showCritique(view);
-  assert.equal(view.critique.review, null);
-  await click(view, "critique-refresh");
-  await until(() => view.actionsEditor, "actions editor");
-  view.closeActions();
-  mkdirSync(H.appHome + "/data/linked-changes", { recursive: true });
-  writeFileSync(H.appHome + "/data/linked-changes/review-actions.json", JSON.stringify({ version: 1, actions: [{ name: "Critique with Claude", command: "/bin/echo", args: ["critique", "review", "{{merge_base}}"], modes: ["all"] }] }));
-  view.refresh(cx); await until(() => view.actions.length && !view.ctx.loading, "actions read");
-  await click(view, "critique-refresh");
-  await until(() => view.pending, "pending review");
-  assert.equal(view.pending.action.name, "Critique with Claude");
+  await newTab(view, (e) => setTab(e, "Fails", "git", "diff --no-such-flag", "text"));
+  assert.match(view.output.error, /^Exited with 129/);
+  await click(view, "tab-new");
+  await until(() => view.tabEditor, "editor");
+  setTab(view.tabEditor, "Fails", "git", "status", "text");
+  await click(view, "tab-save");
+  assert.match(view.tabEditor.error, /already exists/);
+  setTab(view.tabEditor, "Missing", "no-such-program-xyz", "", "text");
+  await click(view, "tab-save");
+  await until(() => view.tab === "Missing" && view.output && !view.ctx.loading, "missing");
+  assert.match(view.output.error, /was not found on PATH/);
+});
+
+test("the Critique template survives the editor's argument round trip and runs", async () => {
+  const { app } = workspace();
+  const view = await mountIn(app, app);
+  await newTab(view, async () => { await click(view, "tab-template-4"); });
+  const [tab] = JSON.parse(readFileSync(TABS(), "utf8")).tabs;
+  assert.equal(tab.command, "sh");
+  assert.equal(tab.args[0], "-c");
+  assert.match(tab.args[1], /\.critique\/reviews/);
+  assert.deepEqual(tab.args.slice(2), ["critique-review", "{{worktree}}"]);
+  assert.equal(view.output.format, "markdown");
+  assert.equal(view.output.error, null);
+  assert.equal(markdowns.get("tab-md"), `No completed Critique review of ${app} yet.\n`);
+});
+
+test("an invalid diff-tabs.json is reported and adds no tabs", async () => {
+  const { app } = workspace();
+  mkdirSync(dirname(TABS()), { recursive: true });
+  writeFileSync(TABS(), JSON.stringify({ version: 1, tabs: [{ name: "x", command: "git", args: [], format: "html" }] }));
+  const view = await mountIn(app, app);
+  assert.equal(view.tabs.length, 0);
+  assert.match(view.tabsError, /"format" must be one of diff, text, markdown/);
 });
