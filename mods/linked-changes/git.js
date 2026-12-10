@@ -294,13 +294,10 @@ export async function save(io, own, rows) {
   return written;
 }
 
-// ---- Review actions: programs the person configured, launched on one worktree in a new
-// terminal. They live in one file in Herdr's data folder, never in a repository or a worktree
-// config, so a checkout cannot make the panel run anything:
-//   { "version": 1, "actions": [{ "name": "Critique", "command": "critique",
-//       "args": ["{{merge_base}}"], "fetch": false, "modes": ["all"] }] }
-// `command` and `args` are an argv, never a shell string. `modes` empty or absent means the
-// action does not say which comparison it reproduces.
+// ---- Commands the person configured (a diff tab's command and its terminal command), run on one
+// worktree. They live in one file in Herdr's data folder, never in a repository or a worktree config,
+// so a checkout cannot make the panel run anything. `command` and `args` are an argv, never a shell
+// string.
 
 export const PLACEHOLDERS = ["repo", "worktree", "branch", "base", "merge_base", "mode"];
 
@@ -332,11 +329,11 @@ export function expand(args, values) {
   }));
 }
 
-// Throws unless `a` is a usable action. A relative path as the program is refused: it would
+// Throws unless `a` is a usable command: `{ name, command, args }`. A relative path as the program is refused: it would
 // run a file out of whichever worktree is being reviewed.
 export function checkAction(a) {
-  if (!a || typeof a !== "object" || Array.isArray(a)) throw new Error("an action must be an object");
-  if (typeof a.name !== "string" || !a.name.trim()) throw new Error("an action has no name");
+  if (!a || typeof a !== "object" || Array.isArray(a)) throw new Error("a command must be an object");
+  if (typeof a.name !== "string" || !a.name.trim()) throw new Error("a command has no name");
   const label = `"${a.name}"`;
   if (typeof a.command !== "string" || !a.command.trim()) throw new Error(`${label} has no executable`);
   if (a.command.includes("/") && !/^(\/|~\/)/.test(a.command)) throw new Error(`${label}: the executable must be a program name or an absolute path, not a path inside the worktree`);
@@ -367,11 +364,8 @@ async function saveList(io, file, text, key, check, items) {
   await io.write(file, JSON.stringify({ version: 1, [key]: items }, null, 2) + "\n", text);
 }
 
-export const readActions = (io, file) => readList(io, file, "actions", checkAction);
-export const saveActions = (io, file, text, actions) => saveList(io, file, text, "actions", checkAction, actions);
-
 // ---- Diff tabs: commands the panel itself runs on the shown worktree, their output shown in a
-// tab of their own. Same trust as review actions: one file in Herdr's data folder.
+// tab of their own.
 //   { "version": 1, "tabs": [{ "name": "Stat", "command": "git",
 //       "args": ["diff", "--stat", "{{merge_base}}"], "format": "text" }] }
 // `format`: "diff" (coloured unified diff), "text" or "markdown". `run`, optional, `{ name, command,
@@ -393,7 +387,7 @@ export const readTabs = (io, file) => readList(io, file, "tabs", checkTab);
 export const saveTabs = (io, file, text, tabs) => saveList(io, file, text, "tabs", checkTab, tabs);
 
 // Updates the remote-tracking branch `ref` names ("upstream/feat/x": remote upstream, branch
-// feat/x). Only ever called for an action that asks for it. Throws when `ref` is not a branch
+// feat/x). Only ever called for the built-in diff that asks for it. Throws when `ref` is not a branch
 // of one of this repository's remotes, or when the fetch fails.
 export async function fetchBase(io, root, ref) {
   const remotes = (await git(io, root, ["remote"])).stdout.split("\n").filter(Boolean);

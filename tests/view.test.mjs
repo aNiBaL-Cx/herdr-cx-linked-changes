@@ -123,16 +123,15 @@ test("Edit Links editor opens, Escape cancels it and releases its inputs", async
   assert.equal(base.released, true);
 });
 
-test("Review Actions editor opens and Escape releases its row inputs", async () => {
+test("Diff tab editor opens and Escape releases its inputs", async () => {
   workspace();
   const view = await mount();
-  view.editActions(cx);
-  await until(() => view.actionsEditor, "actions editor");
-  view.addAction(view.actionsEditor);
-  const row = view.actionsEditor.rows[0];
+  view.editTab(null, cx);
+  await until(() => view.tabEditor, "tab editor");
+  const e = view.tabEditor;
   pressEscape(view);
-  assert.equal(view.actionsEditor, null);
-  assert.deepEqual([row.name.released, row.command.released, row.args.released], [true, true, true]);
+  assert.equal(view.tabEditor, null);
+  assert.deepEqual(["name", "command", "args", "runName", "runCommand", "runArgs"].map((f) => e[f].released), [true, true, true, true, true, true]);
 });
 
 // D2: a context change never closes an open form; it shows a notice with Switch instead.
@@ -178,15 +177,15 @@ test("Switch closes the Edit Links form and follows the new context", async () =
   assert.equal(view.next, null);
 });
 
-test("Review Actions form and a pending review both hold a context change until closed", async () => {
+test("Diff tab form and a pending review both hold a context change until closed", async () => {
   const { dir, app } = workspace();
   const view = await mount();
-  view.editActions(cx);
-  await until(() => view.actionsEditor, "actions editor");
+  view.editTab(null, cx);
+  await until(() => view.tabEditor, "tab editor");
   moveTo(join(dir, "code", "other"));
   await tickNow(view);
-  assert.ok(view.actionsEditor);
-  await click(view, "actions-cancel");
+  assert.ok(view.tabEditor);
+  await click(view, "tab-cancel");
   view.pending = { g: view.groups[0], action: { name: "x" }, mode: "all", c: { worktree: app }, argv: ["x"] };
   await tickNow(view);
   assert.ok(view.pending, "review waiting to run is kept");
@@ -347,7 +346,6 @@ test("a nested worktree with each form open keeps the form and shows the notice"
   const forms = {
     scope: async (view) => { await click(view, "scope-edit"); await until(() => view.scopeEditor, "scope"); return () => view.scopeEditor; },
     links: async (view) => { await click(view, "links-edit"); await until(() => view.editor, "links"); return () => view.editor; },
-    actions: async (view) => { view.editActions(cx); await until(() => view.actionsEditor, "actions"); return () => view.actionsEditor; },
     tab: async (view) => { await click(view, "tab-new"); await until(() => view.tabEditor, "tab"); return () => view.tabEditor; },
     pending: async (view) => { view.pending = { g: view.groups[0], action: { name: "x" }, mode: "all", c: { worktree: view.ctx.self.root }, argv: ["x"], space: "sp" }; return () => view.pending; },
   };
@@ -576,26 +574,22 @@ test("one Review menu: picks a worktree when several are shown, runs in the show
   const { app } = workspace();
   const { a } = worktrees(app);
   writeFileSync(join(app, ".git", "linked-changes.json"), JSON.stringify({ links: [a] }));
-  mkdirSync(H.appHome + "/data/linked-changes", { recursive: true });
-  writeFileSync(H.appHome + "/data/linked-changes/review-actions.json", JSON.stringify({ version: 1, actions: [{ name: "Echo", command: "/bin/echo", args: ["{{worktree}}"] }] }));
   const view = await mountIn(app, app);
-  await until(() => view.groups.length === 2 && view.actions.length, "two worktrees");
-  assert.ok(!UI.clicks.get(`review-${app}`), "no menu per worktree");
+  await until(() => view.groups.length === 2, "two worktrees");
   view.setMode("committed", cx); await until(() => !view.ctx.loading, "committed");
   await click(view, "review-menu-button");
   assert.equal(view.menu, "review");
   await click(view, "review-worktree-1");
   assert.equal(view.reviewGroup().root, a);
-  await click(view, "review-action-0");
-  await until(() => view.pending, "pending");
-  assert.equal(view.pending.g.root, a);
-  assert.equal(view.pending.mode, "committed");
-  view.pending = null;
+  await click(view, "review-builtin-0");
+  await until(() => H.runs.length === 1, "git diff tab");
+  assert.equal(H.runs[0][1].folder, a);
+  assert.match(H.runs[0][1].argv.join(" "), / committed: /);
   await newTab(view, (e) => setTab(e, "T", "/bin/echo", "x", "text"));
   await click(view, "review-menu-button");
-  await click(view, "review-action-0");
-  await until(() => view.pending, "pending from tab");
-  assert.equal(view.pending.mode, "all");
+  await click(view, "review-builtin-0");
+  await until(() => H.runs.length === 2, "git diff from tab");
+  assert.match(H.runs[1][1].argv.join(" "), / all: /);
 });
 
 test("the Critique template prints the review as Markdown and says when it is out of date", async () => {

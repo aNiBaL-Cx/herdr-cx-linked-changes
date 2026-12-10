@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collect, scan, resolveBase, fileDiff, readConfig, gitDirOf, save, repositories, readScopes, scopeOf, saveScope, CONFIG_FILE, splitArgs, joinArgs, expand, checkAction, readActions, saveActions, fetchBase, reviewContext, scopeLine, diffCommand, hasCommand } from "../mods/linked-changes/git.js";
+import { collect, scan, resolveBase, fileDiff, readConfig, gitDirOf, save, repositories, readScopes, scopeOf, saveScope, CONFIG_FILE, splitArgs, joinArgs, expand, checkAction, readTabs, saveTabs, fetchBase, reviewContext, scopeLine, diffCommand, hasCommand } from "../mods/linked-changes/git.js";
 
 const home = realpathSync(tmpdir());
 const io = {
@@ -416,7 +416,7 @@ test("scope file: per parent folder, empty differs from none, missing repos kept
   } finally { w.done(); }
 });
 
-// ---- Review actions
+// ---- Commands: arguments and placeholders
 
 // Runs a review argv the way the new terminal would, in the worktree, pager off.
 const launch = (argv, cwd) => spawnSync(argv[0], argv.slice(1), { cwd, encoding: "utf8", env: { ...env, GIT_PAGER: "cat" } });
@@ -433,38 +433,39 @@ test("arguments: split, join back, expand placeholders safely", () => {
   assert.throws(() => expand(["{{branch}}"], { ...values, branch: "" }), /no value/);
 });
 
-test("actions file: persists, keeps order, refuses bad entries and stale writes", async () => {
+test("diff tabs file: persists, keeps order, refuses bad entries and stale writes", async () => {
   const w = workspace();
   try {
-    const file = join(w.dir, "review-actions.json");
-    let s = await readActions(io, file);
-    assert.deepEqual(s.actions, []);
-    const critique = { name: "Critique", command: "critique", args: ["{{merge_base}}"], fetch: false, modes: ["all"] };
-    const ai = { name: "Critique with Claude", command: "/opt/bin/critique", args: ["review", "{{merge_base}}", "--agent", "claude"], fetch: true, modes: [] };
-    await saveActions(writer, file, s.text, [critique, ai]);
-    s = await readActions(io, file);
-    assert.deepEqual(s.actions, [critique, ai]);
-    await saveActions(writer, file, s.text, [ai, critique]);
-    s = await readActions(io, file);
-    assert.deepEqual(s.actions.map((a) => a.name), ["Critique with Claude", "Critique"]);
+    const file = join(w.dir, "diff-tabs.json");
+    let s = await readTabs(io, file);
+    assert.deepEqual(s.tabs, []);
+    const stat = { name: "Stat", command: "git", args: ["diff", "--stat", "{{merge_base}}"], format: "text" };
+    const ai = { name: "Review", command: "sh", args: ["-c", "cat review.md"], format: "markdown", run: { name: "Run review", command: "/opt/bin/critique", args: ["review", "{{merge_base}}"] } };
+    await saveTabs(writer, file, s.text, [stat, ai]);
+    s = await readTabs(io, file);
+    assert.deepEqual(s.tabs, [stat, ai]);
+    await saveTabs(writer, file, s.text, [ai, stat]);
+    s = await readTabs(io, file);
+    assert.deepEqual(s.tabs.map((a) => a.name), ["Review", "Stat"]);
 
-    await assert.rejects(saveActions(writer, file, "stale", []), /changed since the editor opened/);
+    await assert.rejects(saveTabs(writer, file, "stale", []), /changed since the editor opened/);
     for (const [bad, why] of [
-      [{ ...critique, name: " " }, /no name/],
-      [{ ...critique, command: "" }, /no executable/],
-      [{ ...critique, command: "./scripts/review.sh" }, /not a path inside the worktree/],
-      [{ ...critique, command: "bin/review" }, /not a path inside the worktree/],
-      [{ ...critique, args: "review {{base}}" }, /list of strings/],
-      [{ ...critique, args: ["{{sha}}"] }, /Unknown placeholder/],
-      [{ ...critique, modes: ["staged"] }, /modes/],
-    ]) await assert.rejects(saveActions(writer, file, s.text, [bad]), why);
-    assert.deepEqual((await readActions(io, file)).actions, [ai, critique]);
+      [{ ...stat, name: " " }, /no name/],
+      [{ ...stat, command: "" }, /no executable/],
+      [{ ...stat, command: "./scripts/review.sh" }, /not a path inside the worktree/],
+      [{ ...stat, command: "bin/review" }, /not a path inside the worktree/],
+      [{ ...stat, args: "diff {{base}}" }, /list of strings/],
+      [{ ...stat, args: ["{{sha}}"] }, /Unknown placeholder/],
+      [{ ...stat, format: "html" }, /"format" must be one of/],
+      [{ ...ai, run: { ...ai.run, command: "./x" } }, /its terminal command: .*not a path inside the worktree/],
+    ]) await assert.rejects(saveTabs(writer, file, s.text, [bad]), why);
+    assert.deepEqual((await readTabs(io, file)).tabs, [ai, stat]);
 
-    writeFileSync(file, JSON.stringify({ actions: [{ name: "x", command: "./x", args: [] }] }));
-    await assert.rejects(readActions(io, file), /not a path inside the worktree/);
+    writeFileSync(file, JSON.stringify({ tabs: [{ name: "x", command: "./x", args: [], format: "text" }] }));
+    await assert.rejects(readTabs(io, file), /not a path inside the worktree/);
     writeFileSync(file, "{ nope");
-    await assert.rejects(readActions(io, file), /not valid JSON/);
-    await assert.rejects(saveActions(writer, file, "{ nope", []), /not valid JSON/);
+    await assert.rejects(readTabs(io, file), /not valid JSON/);
+    await assert.rejects(saveTabs(writer, file, "{ nope", []), /not valid JSON/);
     assert.equal(readFileSync(file, "utf8"), "{ nope");
   } finally { w.done(); }
 });
