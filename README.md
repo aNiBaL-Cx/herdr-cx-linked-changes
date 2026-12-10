@@ -230,7 +230,7 @@ A file that is not valid, or holds an invalid action, is reported in the menu an
 
 ### Example: Critique
 
-Critique is optional and not a dependency. These command lines match `critique --help` of version 0.1.140. `critique <base>` shows the diff from `<base>` to the working tree, so `{{merge_base}}` reproduces the All mode; `critique <base> HEAD` reproduces Committed.
+Critique is optional and not a dependency. These command lines match `critique --help` of versions 0.1.140 and 0.5.0. `critique <base>` shows the diff from `<base>` to the working tree, so `{{merge_base}}` reproduces the All mode; `critique <base> HEAD` reproduces Committed.
 
 | Name | Executable | Arguments | Modes |
 |---|---|---|---|
@@ -242,7 +242,7 @@ The last one is an AI workflow you configure yourself: it needs Critique and the
 
 Herdr's `PATH` may not hold the folder Critique is installed in (for example `~/.bun/bin`), and Critique starts its agent with `bunx`. When the menu says `"critique" was not found on PATH`, use absolute paths, for example executable `/usr/bin/env` with arguments `PATH=<folders with claude and bunx>:/usr/bin:/bin <path to bun> <path to critique> review {{merge_base}} --agent claude`.
 
-Critique 0.1.140 starts its Claude agent with the deprecated `@zed-industries/claude-code-acp`, which bundles an old Claude Code that may not reach your models. When the review stops with `There's an issue with the selected model`, add `CLAUDE_CODE_EXECUTABLE=<path to claude>` after the `PATH=` argument so it uses your installed Claude Code.
+Critique (0.1.140 to 0.5.0) starts its Claude agent with the deprecated `@zed-industries/claude-code-acp`, which bundles an old Claude Code that may not reach your models. When the review stops with `There's an issue with the selected model`, add `CLAUDE_CODE_EXECUTABLE=<path to claude>` after the `PATH=` argument so it uses your installed Claude Code.
 
 ### Critique tab
 

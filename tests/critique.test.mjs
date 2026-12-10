@@ -1,4 +1,4 @@
-// Unit tests for mods/linked-changes/critique.js, on synthetic reviews in Critique 0.1.140's file format.
+// Unit tests for mods/linked-changes/critique.js, on synthetic reviews in Critique's file format (0.1.140; 0.5.0 writes the same shape).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";

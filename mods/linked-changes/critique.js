@@ -1,5 +1,5 @@
 // Critique reviews, read from the files `critique review` saves. The panel never runs Critique itself:
-// a review action does, in a terminal tab. The file format is Critique's own (0.1.140), not a published
+// a review action does, in a terminal tab. The file format is Critique's own (0.1.140, 0.5.0), not a published
 // API, so anything unexpected is reported instead of guessed at.
 
 export const reviewsDir = (home) => `${home}/.critique/reviews`;
