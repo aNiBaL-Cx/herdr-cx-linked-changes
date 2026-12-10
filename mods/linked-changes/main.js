@@ -34,6 +34,10 @@ const tabsFile = () => `${appHome()}/data/linked-changes/diff-tabs.json`;
 // working tree, untracked files included, no longer has. Context lines are ignored: Critique and
 // git use different context sizes. Needs jq.
 const CRITIQUE_MD = String.raw`cd "$1" || exit 1; t=$(mktemp) || exit 1; trap 'rm -f "$t"' EXIT; { git diff --no-color --no-ext-diff "$2"; git ls-files --others --exclude-standard -z | xargs -0 sed 's/^/+/'; } 2>/dev/null | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' > "$t"; for f in $(ls -t "$HOME"/.critique/reviews/*.json 2>/dev/null); do jq -er --arg cwd "$1" --rawfile changed "$t" 'select(.cwd == $cwd and .status == "completed") | ($changed | split("\n") | map({key: ., value: true}) | from_entries) as $c | ([.hunks[] | select(any(.lines[]; test("^[+-]") and ($c[.] | not)))] | length) as $stale | (.hunks | map({key: (.id | tostring), value: .}) | from_entries) as $h | "# \(.title // "Critique review")\n\n" + (if $stale > 0 then "> **Out of date:** \($stale) of \(.hunks | length) hunks changed since this review. Run the review again.\n\n" else "" end) + (.reviewYaml.hunks | map(.markdownDescription + "\n\n" + ((.hunkIds // [.hunkId]) | map(select(. != null) | $h[tostring] | select(.) | "\u0060\u0060\u0060diff\n\(.rawDiff)\n\u0060\u0060\u0060") | join("\n\n"))) | join("\n\n"))' "$f" 2>/dev/null && exit 0; done; echo "No completed Critique review of $1 yet."`;
+// Makes a Critique review of the worktree from $1 (the merge base) with Claude. Runs in the terminal
+// tab, whose login shell has your PATH (Herdr's own may lack ~/.bun/bin). Critique's Claude adapter
+// bundles an old Claude Code, so it is pointed at yours.
+const CRITIQUE_RUN = String.raw`command -v critique >/dev/null || { echo "critique is not installed, or not on your login shell's PATH."; exit 127; }; [ -n "$CLAUDE_CODE_EXECUTABLE" ] || CLAUDE_CODE_EXECUTABLE=$(command -v claude); export CLAUDE_CODE_EXECUTABLE; exec critique review "$1" --agent claude`;
 // Starting points for a new diff tab. `git diff <merge base>` compares tracked files only.
 const TEMPLATES = [
   { name: "Ignore whitespace", command: "git", args: ["diff", "-w", "--no-color", "--no-ext-diff", "{{merge_base}}"], format: "diff" },
@@ -41,7 +45,7 @@ const TEMPLATES = [
   { name: "Word diff", command: "git", args: ["diff", "--word-diff=plain", "--no-color", "--no-ext-diff", "{{merge_base}}"], format: "text" },
   { name: "Commits", command: "git", args: ["log", "--oneline", "--no-color", "{{merge_base}}..HEAD"], format: "text" },
   { name: "Critique review", command: "sh", args: ["-c", CRITIQUE_MD, "critique-review", "{{worktree}}", "{{merge_base}}"], format: "markdown",
-    run: { name: "Run Critique review", command: "critique", args: ["review", "{{merge_base}}", "--agent", "claude"] } },
+    run: { name: "Run Critique review", command: "sh", args: ["-c", CRITIQUE_RUN, "critique-review", "{{merge_base}}"] } },
 ];
 // Herdr's shipped workspace-chrome mod carries these Lucide icons.
 const icon = (name, size = 12) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();

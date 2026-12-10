@@ -94,7 +94,7 @@ Each mode shows the **net** difference between two states, not a history. A chan
 | Commits | `git log --oneline --no-color {{merge_base}}..HEAD` | text |
 | Critique review | `sh -c <script> critique-review {{worktree}}` | markdown |
 
-The git templates compare tracked files only: untracked files are not in `git diff`. **Critique review** prints, as Markdown, the newest completed review that `critique review` saved in `~/.critique/reviews/` for the worktree. A line **Out of date** at the top counts the hunks whose added or removed lines the current All diff, untracked files included, no longer has. It needs `jq`. The template's terminal command, **Run Critique review**, makes the review: `critique review {{merge_base}} --agent claude`. The tab picks the new review up on its next refresh. Change `--agent` and `--model` to use another agent.
+The git templates compare tracked files only: untracked files are not in `git diff`. **Critique review** prints, as Markdown, the newest completed review that `critique review` saved in `~/.critique/reviews/` for the worktree. A line **Out of date** at the top counts the hunks whose added or removed lines the current All diff, untracked files included, no longer has. It needs `jq`. The template's terminal command, **Run Critique review**, makes the review: a short `sh -c` script that runs `critique review {{merge_base}} --agent claude` with `CLAUDE_CODE_EXECUTABLE` set to your `claude`, so Critique's adapter uses your Claude Code rather than the old one it bundles. It runs in the terminal tab, whose login shell has your `PATH` (Herdr's own may lack `~/.bun/bin`). The tab picks the new review up on its next refresh. Edit the script to use another agent or model.
 
 ## Which worktrees are shown
 

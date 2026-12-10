@@ -536,15 +536,24 @@ test("a diff tab's terminal command runs on the shown worktree in the All mode, 
 
 test("a template without a terminal command clears it; one with it fills it", async () => {
   const { app } = workspace();
+  mkdirSync(H.appHome, { recursive: true });
   const view = await mountIn(app, app);
   await click(view, "tab-new");
   await until(() => view.tabEditor, "editor");
   const e = view.tabEditor;
   await click(view, `tab-template-4-${e.id}`);
   assert.equal(e.runName.value(), "Run Critique review");
-  assert.equal(e.runArgs.value(), "review {{merge_base}} --agent claude");
-  await click(view, `tab-template-1-${e.id}`);
-  assert.equal(e.runCommand.value(), "");
+  assert.equal(e.runCommand.value(), "sh");
+  assert.match(e.runArgs.value(), /exec critique review "\$1" --agent claude/);
+  await click(view, "tab-save");
+  await until(() => !view.tabEditor, "saved");
+  const [tab] = JSON.parse(readFileSync(TABS(), "utf8")).tabs;
+  assert.deepEqual([tab.run.command, tab.run.args[0], ...tab.run.args.slice(2)], ["sh", "-c", "critique-review", "{{merge_base}}"], "survives the argument round trip");
+  assert.match(tab.run.args[1], /CLAUDE_CODE_EXECUTABLE=\$\(command -v claude\)/);
+  await click(view, "tab-new");
+  await until(() => view.tabEditor, "editor again");
+  await click(view, `tab-template-1-${view.tabEditor.id}`);
+  assert.equal(view.tabEditor.runCommand.value(), "");
   view.closeTab();
 });
 
