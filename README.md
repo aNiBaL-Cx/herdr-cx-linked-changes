@@ -242,6 +242,8 @@ The last one is an AI workflow you configure yourself: it needs Critique and the
 
 Herdr's `PATH` may not hold the folder Critique is installed in (for example `~/.bun/bin`), and Critique starts its agent with `bunx`. When the menu says `"critique" was not found on PATH`, use absolute paths, for example executable `/usr/bin/env` with arguments `PATH=<folders with claude and bunx>:/usr/bin:/bin <path to bun> <path to critique> review {{merge_base}} --agent claude`.
 
+Critique's Claude agent reads the model from your Claude Code settings and may not know a newer alias. When the review stops with `There's an issue with the selected model`, add `--model <model ID>`, for example `--model claude-sonnet-5-5`.
+
 ### Critique tab
 
 **Critique**, after the three modes, shows the newest Critique review of the shown worktree in place of the diff: each section's explanation, then the hunks it covers. Reviews are read from the files `critique review` saves in `~/.critique/reviews/`, matched on the worktree's folder; the panel never runs Critique on its own.
