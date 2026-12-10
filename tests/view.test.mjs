@@ -517,23 +517,35 @@ test("the Critique template survives the editor's argument round trip and runs",
   assert.equal(markdowns.get("tab-md"), `No completed Critique review of ${app} yet.\n`);
 });
 
-test("a diff tab's review action runs on the shown worktree in the All mode, after its confirmation", async () => {
+test("a diff tab's terminal command runs on the shown worktree in the All mode, after its confirmation", async () => {
   const { app } = workspace();
-  mkdirSync(dirname(TABS()), { recursive: true });
-  writeFileSync(join(dirname(TABS()), "review-actions.json"), JSON.stringify({ version: 1, actions: [{ name: "Make review", command: "/bin/echo", args: ["{{merge_base}}"], modes: ["all"] }] }));
   const view = await mountIn(app, app);
-  view.setMode("uncommitted", cx); await until(() => !view.ctx.loading && view.actions.length, "uncommitted");
-  await newTab(view, async (e) => { setTab(e, "Review", "/bin/echo", "hi", "text"); await click(view, `tab-action-0-${e.id}`); });
-  assert.equal(JSON.parse(readFileSync(TABS(), "utf8")).tabs[0].action, "Make review");
-  await click(view, "tab-action");
-  await until(() => view.pending, "pending review");
+  view.setMode("uncommitted", cx); await until(() => !view.ctx.loading, "uncommitted");
+  await newTab(view, (e) => { setTab(e, "Review", "/bin/echo", "hi", "text"); e.runName.set_value("Make review"); e.runCommand.set_value("/bin/echo"); e.runArgs.set_value("{{merge_base}}"); });
+  assert.deepEqual(JSON.parse(readFileSync(TABS(), "utf8")).tabs[0].run, { name: "Make review", command: "/bin/echo", args: ["{{merge_base}}"] });
+  await click(view, "tab-run");
+  await until(() => view.pending, "pending");
   assert.equal(view.pending.action.name, "Make review");
   assert.equal(view.pending.mode, "all");
-  assert.equal(view.reviewError, null);  view.pending = null;
-  await click(view, "review-menu-button");
-  render(view);
-  assert.ok(!UI.clicks.get("review-action-0"), "a linked action leaves the Review menu");
-  assert.ok(UI.clicks.get("review-builtin-0"));
+  assert.equal(view.reviewError, null);
+  await click(view, "review-run");
+  await until(() => H.runs.length, "tab.new");
+  assert.equal(H.runs[0][1].argv[0], "/bin/echo");
+  assert.match(H.runs[0][1].argv[1], /^[0-9a-f]{40}$/);
+});
+
+test("a template without a terminal command clears it; one with it fills it", async () => {
+  const { app } = workspace();
+  const view = await mountIn(app, app);
+  await click(view, "tab-new");
+  await until(() => view.tabEditor, "editor");
+  const e = view.tabEditor;
+  await click(view, `tab-template-4-${e.id}`);
+  assert.equal(e.runName.value(), "Run Critique review");
+  assert.equal(e.runArgs.value(), "review {{merge_base}} --agent claude");
+  await click(view, `tab-template-1-${e.id}`);
+  assert.equal(e.runCommand.value(), "");
+  view.closeTab();
 });
 
 test("the X on a diff tab removes it and goes back to the file diff", async () => {
