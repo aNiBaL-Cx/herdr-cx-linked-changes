@@ -131,7 +131,7 @@ test("Diff tab editor opens and Escape releases its inputs", async () => {
   const e = view.tabEditor;
   pressEscape(view);
   assert.equal(view.tabEditor, null);
-  assert.deepEqual(["name", "command", "args", "runName", "runCommand", "runArgs"].map((f) => e[f].released), [true, true, true, true, true, true]);
+  assert.deepEqual(["name", "cmd", "runName", "runCmd"].map((f) => e[f].released), [true, true, true, true]);
 });
 
 // D2: a context change never closes an open form; it shows a notice with Switch instead.
@@ -443,7 +443,8 @@ async function newTab(view, fill) {
   await until(() => !view.tabEditor && view.view === "tab" && view.output && !view.ctx.loading, "tab output").catch((e) => { throw new Error(`${e.message}: ${view.tabEditor?.error}`); });
   render(view);
 }
-const setTab = (e, name, command, args, format) => { e.name.set_value(name); e.command.set_value(command); e.args.set_value(args); e.format = format; };
+const setTab = (e, name, command, args, format) => { e.name.set_value(name); e.cmd.set_value(`${command} ${args}`); e.format = format; };
+const setRun = (e, name, line) => { e.showRun = true; e.runName.set_value(name); e.runCmd.set_value(line); };
 
 test("+ with a template saves a diff tab and shows its diff; a mode click goes back to the file diff", async () => {
   const { app } = workspace();
@@ -473,7 +474,9 @@ test("a text tab shows lines as they are, a markdown tab renders, Edit renames a
   assert.equal(view.rows.length, 0);
   await click(view, "tab-edit");
   await until(() => view.tabEditor, "edit");
-  assert.equal(view.tabEditor.args.value(), "'# On {{branch}}'");
+  assert.equal(view.tabEditor.cmd.value(), "/bin/echo '# On {{branch}}'");
+  UI.clicks.clear(); render(view);
+  assert.equal(UI.clicks.get(`tab-template-0-${view.tabEditor.id}`), undefined, "no templates when editing");
   view.tabEditor.name.set_value("Branch");
   await click(view, "tab-save");
   await until(() => view.tab === "Branch" && view.output && !view.ctx.loading, "renamed");
@@ -519,7 +522,7 @@ test("a diff tab's terminal command runs on the shown worktree in the All mode, 
   const { app } = workspace();
   const view = await mountIn(app, app);
   view.setMode("uncommitted", cx); await until(() => !view.ctx.loading, "uncommitted");
-  await newTab(view, (e) => { setTab(e, "Review", "/bin/echo", "hi", "text"); e.runName.set_value("Make review"); e.runCommand.set_value("/bin/echo"); e.runArgs.set_value("{{merge_base}}"); });
+  await newTab(view, (e) => { setTab(e, "Review", "/bin/echo", "hi", "text"); setRun(e, "Make review", "/bin/echo {{merge_base}}"); });
   assert.deepEqual(JSON.parse(readFileSync(TABS(), "utf8")).tabs[0].run, { name: "Make review", command: "/bin/echo", args: ["{{merge_base}}"] });
   await click(view, "tab-run");
   await until(() => view.pending, "pending");
@@ -540,9 +543,9 @@ test("a template without a terminal command clears it; one with it fills it", as
   await until(() => view.tabEditor, "editor");
   const e = view.tabEditor;
   await click(view, `tab-template-4-${e.id}`);
+  assert.equal(e.showRun, true);
   assert.equal(e.runName.value(), "Run Critique review");
-  assert.equal(e.runCommand.value(), "sh");
-  assert.match(e.runArgs.value(), /exec critique review "\$1" --agent claude/);
+  assert.match(e.runCmd.value(), /^sh -c '.*exec critique review "\$1" --agent claude/);
   await click(view, "tab-save");
   await until(() => !view.tabEditor, "saved");
   const [tab] = JSON.parse(readFileSync(TABS(), "utf8")).tabs;
@@ -551,8 +554,41 @@ test("a template without a terminal command clears it; one with it fills it", as
   await click(view, "tab-new");
   await until(() => view.tabEditor, "editor again");
   await click(view, `tab-template-1-${view.tabEditor.id}`);
-  assert.equal(view.tabEditor.runCommand.value(), "");
+  assert.equal(view.tabEditor.runCmd.value(), "");
+  assert.equal(view.tabEditor.showRun, false);
   view.closeTab();
+});
+
+test("diff tab form: placeholder chips, the --color hint, Preview, and Remove button drops the terminal command", async () => {
+  const { app } = workspace();
+  mkdirSync(H.appHome, { recursive: true });
+  const view = await mountIn(app, app);
+  await click(view, "tab-new");
+  await until(() => view.tabEditor, "editor");
+  const e = view.tabEditor;
+  e.cmd.set_value("git log --oneline");
+  await click(view, `tab-ph-merge_base-${e.id}`);
+  assert.equal(e.cmd.value(), "git log --oneline {{merge_base}}");
+  e.cmd.set_value("git diff --color {{merge_base}}");
+  UI.labels.delete("tab-color-hint"); render(view);
+  assert.match(UI.labels.get("tab-color-hint") ?? "", /use --no-color/, "colour hint");
+  e.cmd.set_value("git log --oneline --no-color {{merge_base}}..HEAD");
+  UI.labels.delete("tab-color-hint"); render(view);
+  assert.equal(UI.labels.get("tab-color-hint"), undefined);
+  await click(view, "tab-preview");
+  await until(() => e.preview, "preview");
+  assert.equal(e.preview.error, null);
+  e.cmd.set_value("./x");
+  await click(view, "tab-preview");
+  assert.match(e.preview.error, /not a path inside the worktree/);
+  e.name.set_value("Log"); e.cmd.set_value("git status"); e.format = "text";
+  await click(view, "tab-run-add");
+  assert.equal(e.showRun, true);
+  e.runName.set_value("Go"); e.runCmd.set_value("/bin/echo hi");
+  await click(view, "tab-run-drop");
+  await click(view, "tab-save");
+  await until(() => !view.tabEditor, "saved");
+  assert.equal(JSON.parse(readFileSync(TABS(), "utf8")).tabs[0].run, undefined);
 });
 
 test("the X on a diff tab removes it and goes back to the file diff", async () => {

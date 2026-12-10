@@ -23,7 +23,7 @@ A Changes panel for the side panel column that shows everything a feature change
   - A footer: where it saves, "Cancel", and "Save" on `solid`. Errors in `ansi1` above it.
 - **Repository Scope**, replacing the list and diff: the parent folder and "N of M enabled", a line on what the scope does, "Select all", "Deselect all" and (once a scope is saved) "Discover all repositories", a filter field, one checkbox row per repository ("Missing" in `blocked` for saved ones that are gone), and the same footer.
 
-- **New/Edit Diff Tab**, replacing the list and diff: TEMPLATES links, Tab name, Executable, Arguments, Output toggles (diff, text, markdown), then RUN IN A TERMINAL (OPTIONAL): Button, Executable, Arguments; footer with the file path, Remove (when editing), Cancel, Save.
+- **New/Edit Diff Tab**, replacing the list and diff: one dim line; START FROM template chips (bordered, rounded 11; new tab only); Tab name; Command (one line, split with `splitArgs`, label tooltip with the quoting rule); a row of `{{placeholder}}` chips that append to the command; a yellow (`ansi3`) hint when the command has `--color`, `--color=always` or `color.ui=always`; Show as toggles (Diff, Text, Markdown, tooltip explains them) and a Preview link at the right, which runs the command once (checked with `checkTab` first) and shows up to 12 lines in a raised mono box; "+ Add terminal button", or when open TERMINAL BUTTON with "Remove button", one dim line, Label and Command; footer with Remove (when editing), Cancel, Save (tooltip: the file path).
 
 ## How it behaves
 

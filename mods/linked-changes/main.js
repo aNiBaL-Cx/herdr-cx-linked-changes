@@ -2,7 +2,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup, TextView } from "gpui-base";
 import { checking, spaces, panes, focused, exec, run, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
 import { locate } from "./context.js";
-import { info, collect, scan, fileDiff, readConfig, gitDirOf, save, resolve, tilde, basename, dirname, repositories, readScopes, scopeOf, saveScope, MODES, READ, CONFIG_FILE, readTabs, saveTabs, FORMATS, splitArgs, joinArgs, expand, reviewContext, scopeLine, diffCommand, hasCommand } from "./git.js";
+import { info, collect, scan, fileDiff, readConfig, gitDirOf, save, resolve, tilde, basename, dirname, repositories, readScopes, scopeOf, saveScope, MODES, READ, CONFIG_FILE, readTabs, saveTabs, checkTab, FORMATS, PLACEHOLDERS, splitArgs, joinArgs, expand, reviewContext, scopeLine, diffCommand, hasCommand } from "./git.js";
 
 // Linked Changes: everything a feature changed, in the focused worktree and in the worktrees
 // linked to it, grouped by worktree, against each worktree's own base.
@@ -26,6 +26,25 @@ const fileKey = (root, path) => `${root}\0${path}`;
 // Repository scopes, per parent folder, shared by every worktree under it.
 const scopesFile = () => `${appHome()}/data/linked-changes/scopes.json`;
 // Diff tabs: commands the panel runs on the shown worktree, each shown in a tab of its own.
+// The tab the form describes. The command line is split like a shell would, but never run by one.
+function formTab(editor) {
+  const [command = "", ...args] = splitArgs(editor.cmd.value());
+  const tab = { name: editor.name.value().trim(), command, args, format: editor.format };
+  const [runCommand = "", ...runArgs] = splitArgs(editor.runCmd.value());
+  if (runCommand) tab.run = { name: editor.runName.value().trim() || "Run", command: runCommand, args: runArgs };
+  return tab;
+}
+
+// A hint for a command line that asks for ANSI colours, which the panel shows as noise.
+function ansiWarning(line) {
+  let args;
+  try { args = splitArgs(line); } catch { return null; }
+  return args.some((a) => a === "--color" || a === "--color=always" || a === "color.ui=always")
+    ? "--color prints ANSI codes, which show here as noise: use --no-color." : null;
+}
+
+const previewLines = (text) => (text ?? "").replace(/\n$/, "").split("\n").slice(0, 12).filter((l, i, all) => all.length > 1 || l);
+
 const tabsFile = () => `${appHome()}/data/linked-changes/diff-tabs.json`;
 // The newest completed Critique review of the worktree in $1, as Markdown, with an Out of date
 // line when the review shows added or removed lines that the diff from $2 (the merge base) to the
@@ -285,11 +304,16 @@ export default class LinkedChanges extends View {
     this.refresh(cx);
   }
 
-  // Runs the shown tab's command in the shown worktree, with the All mode's placeholder values.
+  // Runs the shown tab's command in the shown worktree.
   async runTab(ctx) {
-    const tab = this.tabs.find((x) => x.name === this.tab), root = ctx.self?.root;
-    const out = { name: this.tab, format: tab?.format ?? "text", text: "", error: null };
-    if (!tab) { out.error = `No diff tab named "${this.tab}" in ${tilde(tabsFile(), home())}`; return out; }
+    const tab = this.tabs.find((x) => x.name === this.tab);
+    if (!tab) return { name: this.tab, format: "text", text: "", error: `No diff tab named "${this.tab}" in ${tilde(tabsFile(), home())}` };
+    return this.execTab(ctx.self?.root, tab);
+  }
+
+  // Runs a tab's command in `root`, with the All mode's placeholder values.
+  async execTab(root, tab) {
+    const out = { name: tab.name, format: tab.format, text: "", error: null };
     if (!root) { out.error = "No worktree"; return out; }
     try {
       const io = ioFor(null), c = await reviewContext(io, root, "all");
@@ -320,8 +344,8 @@ export default class LinkedChanges extends View {
       const tab = name === null ? null : stored.tabs.find((x) => x.name === name);
       const field = (placeholder) => InputState.new({ placeholder });
       const editor = { id: (this.editors = (this.editors ?? 0) + 1), text: stored.text, tabs: stored.tabs, index: tab ? stored.tabs.indexOf(tab) : -1, format: "diff", error: null, saving: false,
-        name: field("Tab name"), command: field("Executable"), args: field("Arguments, e.g. diff -w {{merge_base}}"),
-        runName: field("Button label, e.g. Run review"), runCommand: field("Executable"), runArgs: field("Arguments, e.g. review {{merge_base}} --agent claude") };
+        showRun: false, preview: null, previewing: false,
+        name: field("Tab name"), cmd: field("e.g. git diff -w {{merge_base}}"), runName: field("e.g. Run review"), runCmd: field("e.g. critique review {{merge_base}}") };
       if (tab) this.fillTab(editor, tab);
       this.tabEditor = editor; this.pending = null;
       cx.notify();
@@ -329,14 +353,15 @@ export default class LinkedChanges extends View {
   }
 
   fillTab(editor, tab) {
-    editor.name.set_value(tab.name); editor.command.set_value(tab.command); editor.args.set_value(joinArgs(tab.args)); editor.format = tab.format;
-    editor.runName.set_value(tab.run?.name ?? ""); editor.runCommand.set_value(tab.run?.command ?? ""); editor.runArgs.set_value(joinArgs(tab.run?.args ?? []));
+    editor.name.set_value(tab.name); editor.cmd.set_value(joinArgs([tab.command, ...tab.args])); editor.format = tab.format;
+    editor.runName.set_value(tab.run?.name ?? ""); editor.runCmd.set_value(tab.run ? joinArgs([tab.run.command, ...tab.run.args]) : "");
+    editor.showRun = Boolean(tab.run); editor.preview = null;
   }
 
   closeTab() {
     const editor = this.tabEditor;
     this.tabEditor = null;
-    for (const f of ["name", "command", "args", "runName", "runCommand", "runArgs"]) editor?.[f].release();
+    for (const f of ["name", "cmd", "runName", "runCmd"]) editor?.[f].release();
   }
 
   // Saves the edited tab, or removes it, and shows the result.
@@ -348,9 +373,7 @@ export default class LinkedChanges extends View {
     try {
       if (remove) tabs.splice(editor.index, 1);
       else {
-        tab = { name: editor.name.value().trim(), command: editor.command.value().trim(), args: splitArgs(editor.args.value()), format: editor.format };
-        const run = { name: editor.runName.value().trim(), command: editor.runCommand.value().trim(), args: splitArgs(editor.runArgs.value()) };
-        if (run.command) tab.run = { ...run, name: run.name || "Run" };
+        tab = formTab(editor);
         if (tabs.some((x, i) => i !== editor.index && x.name === tab.name)) throw new Error(`a tab named "${tab.name}" already exists`);
         if (editor.index >= 0) tabs[editor.index] = tab; else tabs.push(tab);
       }
@@ -370,6 +393,21 @@ export default class LinkedChanges extends View {
     });
   }
 
+  // Runs the form's command once and shows the start of its output in the form.
+  previewTab(cx) {
+    const editor = this.tabEditor, root = this.ctx?.self?.root;
+    if (!editor || editor.previewing) return;
+    let tab;
+    try { tab = formTab(editor); checkTab({ ...tab, name: tab.name || "Preview" }); }
+    catch (e) { editor.preview = { error: e.message, text: "" }; return cx.notify(); }
+    editor.previewing = true; cx.notify();
+    cx.spawn(async (cx) => {
+      const out = await this.execTab(root, tab);
+      editor.previewing = false;
+      if (this.tabEditor === editor) { editor.preview = out; cx.notify(); }
+    });
+  }
+
   // The X on a tab: removes it from diff-tabs.json, re-read first so a newer file is not overwritten.
   removeTab(name, cx) {
     if (this.tabEditor) return;
@@ -386,34 +424,50 @@ export default class LinkedChanges extends View {
   }
 
   tabEditorView(t) {
-    const editor = this.tabEditor;
+    const editor = this.tabEditor, mono = settings().font_family ?? "JetBrains Mono";
     const input = (state) => div().h(26).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
       .child(Input.new(state).h_full().text_size(11).text_color(t.foreground));
-    const label = (text) => div().w(70).flex_none().text_size(11).text_color(t.dim).child(text);
+    const label = (text, tip) => div().id(`tab-label-${text}`).w(70).flex_none().text_size(11).text_color(t.dim).child(text).when(Boolean(tip), (e) => e.tooltip(tip));
+    const row = (text, el, tip) => h_flex().gap(8).items_center().child(label(text, tip)).child(el.flex_1().min_w(0));
+    const chip = (id, text, onClick) => div().id(id).h(22).px(8).flex().items_center().rounded(11).border_1().border_color(t.border).cursor_pointer()
+      .text_size(11).text_color(t.foreground).hover((s) => s.bg(t.hover)).on_click((_e, cx) => onClick(cx)).child(text);
+    const heading = (text) => div().text_size(10).font_semibold().text_color(t.dim).child(text);
+    const warning = ansiWarning(editor.cmd.value());
+    const preview = editor.preview;
     return v_flex().flex_1().min_h(0).on_key_down((e, cx) => this.escape(e, cx, () => this.closeTab()))
       .child(v_flex().id("tab-form").flex_1().min_h(0).overflow_y_scroll().px(14).py(10).gap(8)
-        .child(div().text_size(11).text_color(t.dim).child("A command the panel runs in the shown worktree each time it refreshes. Its output is shown in a tab of its own. The executable and each argument are passed as they are, never through a shell line."))
-        .child(v_flex().gap(4)
-          .child(div().text_size(10).font_semibold().text_color(t.dim).child("TEMPLATES"))
-          .child(h_flex().flex_wrap().gap(2).children(TEMPLATES.map((x, i) => this.link(`tab-template-${i}-${editor.id}`, x.name, t, (cx) => { this.fillTab(editor, x); cx.notify(); })))))
-        .child(h_flex().gap(8).items_center().child(label("Tab name")).child(input(editor.name).flex_1().min_w(0)))
-        .child(h_flex().gap(8).items_center().child(label("Executable")).child(input(editor.command).flex_1().min_w(0)))
-        .child(h_flex().gap(8).items_center().child(label("Arguments")).child(input(editor.args).flex_1().min_w(0)))
-        .child(h_flex().gap(8).items_center().child(label("Output"))
-          .children(FORMATS.map((f) => this.link(`tab-format-${f}-${editor.id}`, f, t, (cx) => { editor.format = f; cx.notify(); }, editor.format === f))))
-        .child(div().pt(6).text_size(10).font_semibold().text_color(t.dim).child("RUN IN A TERMINAL (OPTIONAL)"))
-        .child(div().text_size(11).text_color(t.dim).child("A button in the tab that starts this command in a new terminal tab of the shown worktree, after its confirmation. Use it for what the tab shows but is slow or paid to make, such as an AI review. Leave the executable empty for no button."))
-        .child(h_flex().gap(8).items_center().child(label("Button")).child(input(editor.runName).flex_1().min_w(0)))
-        .child(h_flex().gap(8).items_center().child(label("Executable")).child(input(editor.runCommand).flex_1().min_w(0)))
-        .child(h_flex().gap(8).items_center().child(label("Arguments")).child(input(editor.runArgs).flex_1().min_w(0)))
-        .child(div().text_size(11).text_color(t.dim).child("Placeholders in arguments, with the All mode's values: {{repo}} {{worktree}} {{branch}} {{base}} {{merge_base}} {{mode}}. Quote an argument that holds spaces."))
-        .child(div().text_size(11).text_color(t.dim).child("Output: diff shows a unified diff with colours and line numbers; text and markdown show it as it is. Interactive programs, pagers and ANSI colours do not work here.")))
+        .child(div().text_size(11).text_color(t.dim).child("Runs in the shown worktree on every refresh; its output shows in its own tab."))
+        .when(editor.index < 0, (e) => e.child(v_flex().gap(4).child(heading("START FROM"))
+          .child(h_flex().flex_wrap().gap(6).children(TEMPLATES.map((x, i) => chip(`tab-template-${i}-${editor.id}`, x.name, (cx) => { this.fillTab(editor, x); cx.notify(); }))))))
+        .child(row("Tab name", input(editor.name)))
+        .child(row("Command", input(editor.cmd), "Split on spaces; quote an argument that holds spaces. Never run through a shell."))
+        .child(h_flex().gap(8).items_center().child(div().w(70).flex_none())
+          .child(h_flex().flex_1().min_w(0).flex_wrap().gap(4).children(PLACEHOLDERS.map((p) => chip(`tab-ph-${p}-${editor.id}`, `{{${p}}}`, (cx) => {
+            const v = editor.cmd.value(); editor.cmd.set_value(v && !/\s$/.test(v) ? `${v} {{${p}}}` : `${v}{{${p}}}`); cx.notify();
+          }).tooltip("Add to the command; filled with the All mode's value")))))
+        .when(Boolean(warning), (e) => e.child(h_flex().gap(8).child(div().w(70).flex_none()).child(div().id("tab-color-hint").flex_1().text_size(11).text_color(t.ansi3).child(warning))))
+        .child(h_flex().gap(8).items_center().child(label("Show as", "Diff: a unified diff with colours and line numbers. Text and Markdown: as it is. Pagers and ANSI colours do not work here."))
+          .children(FORMATS.map((f) => this.link(`tab-format-${f}-${editor.id}`, f[0].toUpperCase() + f.slice(1), t, (cx) => { editor.format = f; cx.notify(); }, editor.format === f)))
+          .child(div().flex_1())
+          .child(this.link("tab-preview", withIcon("terminal", editor.previewing ? "Running…" : "Preview"), t, (cx) => this.previewTab(cx)).tooltip("Run the command once and show the start of its output")))
+        .when(Boolean(preview), (e) => e.child(v_flex().id("tab-preview-out").max_h(180).overflow_y_scroll().p(8).rounded(6).bg(t.raised).font_family(mono).text_size(10)
+          .when(Boolean(preview.error), (x) => x.child(div().text_color(t.ansi1).child(preview.error)))
+          .children(previewLines(preview.text).map((l) => div().truncate().text_color(t.foreground).child(l || " ")))
+          .when(!preview.error && !preview.text, (x) => x.child(div().text_color(t.dim).child("No output")))))
+        .when(!editor.showRun, (e) => e.child(h_flex().child(this.link("tab-run-add", "+ Add terminal button", t, (cx) => { editor.showRun = true; cx.notify(); })
+          .tooltip("A button in the tab that starts a command in a new terminal tab, for output that is slow or paid to make, such as an AI review"))))
+        .when(editor.showRun, (e) => e
+          .child(h_flex().pt(6).items_center().child(div().flex_1().child(heading("TERMINAL BUTTON")))
+            .child(this.link("tab-run-drop", "Remove button", t, (cx) => { editor.showRun = false; editor.runName.set_value(""); editor.runCmd.set_value(""); cx.notify(); })))
+          .child(div().text_size(11).text_color(t.dim).child("Starts in a new terminal tab of the shown worktree, after its confirmation."))
+          .child(row("Label", input(editor.runName)))
+          .child(row("Command", input(editor.runCmd), "Same rules and placeholders as the tab's command."))))
       .when(Boolean(editor.error), (e) => e.child(div().flex_none().px(12).py(6).text_size(11).text_color(t.ansi1).child(editor.error)))
       .child(h_flex().flex_none().p(8).gap(8).items_center().border_t(1).border_color(t.border)
-        .child(div().flex_1().min_w(0).text_size(10).text_color(t.dim).truncate().child(`Saved in ${tilde(tabsFile(), home())}`))
+        .child(div().flex_1())
         .when(editor.index >= 0, (e) => e.child(this.button("tab-remove", "Remove", t, (cx) => this.saveTab(true, cx))))
         .child(this.button("tab-cancel", "Cancel", t, (cx) => { this.closeTab(); cx.notify(); }))
-        .child(this.button("tab-save", editor.saving ? "Saving…" : "Save", t, (cx) => this.saveTab(false, cx), true)));
+        .child(this.button("tab-save", editor.saving ? "Saving…" : "Save", t, (cx) => this.saveTab(false, cx), true).tooltip(`Saved in ${tilde(tabsFile(), home())}`)));
   }
 
   // ---- Copy ----

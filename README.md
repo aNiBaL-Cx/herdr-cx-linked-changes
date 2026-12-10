@@ -76,9 +76,11 @@ Each mode shows the **net** difference between two states, not a history. A chan
 
 **+**, after the three modes, adds a tab of your own: a command the panel runs in the shown worktree, its output shown in place of the file list and diff.
 
-- The form has a tab name, an executable, its arguments and an output format. A template fills them in; change anything before saving.
-- **Output** `diff` shows a unified diff with colours and line numbers, `text` shows the lines as they are, `markdown` renders them.
-- Arguments take placeholders, filled with the All mode's values for the shown worktree:
+- The form has a tab name, a command line and **Show as**. A new tab starts from a template chip; change anything before saving.
+- **Show as** Diff shows a unified diff with colours and line numbers, Text shows the lines as they are, Markdown renders them.
+- **Preview** runs the command once and shows its first lines in the form, so a wrong command shows before you save.
+- The form flags `--color`, whose ANSI codes show as noise: use `--no-color`.
+- The command takes placeholders, filled with the All mode's values for the shown worktree. Click one under the command to add it:
 
 | Placeholder | Value |
 |---|---|
@@ -89,10 +91,10 @@ Each mode shows the **net** difference between two states, not a history. A chan
 | `{{merge_base}}` | Commit where the branch left that base |
 | `{{mode}}` | `all` |
 
-- The executable is a program name found on Herdr's `PATH`, or an absolute (or `~/`) path; a missing one is reported and nothing runs. The executable and the arguments are passed as a list, never as a shell line: a value with spaces, quotes, `$(…)` or `;` stays one argument. An unknown placeholder, or one with no value (`{{branch}}` on a detached `HEAD`), is an error.
+- The command line is split on spaces; quote an argument that holds spaces. Its first word is a program name found on Herdr's `PATH`, or an absolute (or `~/`) path; a missing one is reported and nothing runs. The program and the arguments are passed as a list, never as a shell line: a value with spaces, quotes, `$(…)` or `;` stays one argument. An unknown placeholder, or one with no value (`{{branch}}` on a detached `HEAD`), is an error.
 - The command runs when you open the tab, on **Refresh**, and on every panel refresh while the tab is shown. It runs only in the shown worktree, not in linked ones, with a 30 s limit.
 - **Edit** in the tab reopens the form, which also has **Remove**; its tooltip shows the command. The **×** on a tab removes it at once.
-- **Run in a terminal**, optional: a second command, with a button label. The tab gets that button: it starts the command in a new terminal tab of the shown worktree, in the All mode, after the usual confirmation. Use it for what the tab shows but is slow or paid to make, such as an AI review.
+- **+ Add terminal button**, optional: a second command line, with a button label. The tab gets that button: it starts the command in a new terminal tab of the shown worktree, in the All mode, after the usual confirmation. Use it for what the tab shows but is slow or paid to make, such as an AI review.
 - Tabs are saved in `~/.config/herdr-app/data/linked-changes/diff-tabs.json` and shared by every panel. A file that is not valid is reported and never overwritten.
 - Only programs that print text and exit work. Interactive programs, pagers and ANSI colours do not.
 - Diff tabs are hidden on a remote machine.
