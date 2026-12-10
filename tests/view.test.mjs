@@ -663,7 +663,10 @@ test("the Critique reader: current, out of date per file, a change moved to anot
   assert.match(out.status.text, /it reviewed no longer differ \(a\.txt\)/);
 
   // A malformed newer file is reported, not taken for "no review"; a bad review shape is "unknown".
-  writeFileSync(join(dir, "r2.json"), "{ not json");
+  writeFileSync(join(dir, "r2.json"), `{ "cwd": "${app}", not json`);
+  // Reviews can pass readTextFile's 1 MiB limit, so the reader never uses it for them.
+  const realRead = H.read;
+  H.read = (path) => path.includes(".critique") ? Promise.reject(new Error("readTextFile used")) : realRead(path);
   out = await read();
   assert.match(out.notes.join(" "), /1 file in ~\/\.critique\/reviews could not be read: r2\.json/);
   review([["a.txt", " one"]]);
@@ -674,6 +677,7 @@ test("the Critique reader: current, out of date per file, a change moved to anot
   out = await read();
   assert.equal(out.status.state, "unknown");
   assert.match(out.error, /no hunks or findings/);
+  H.read = realRead;
   render(view);
   assert.match(UI.labels.get("tab-status"), /Review freshness unknown/);
 });

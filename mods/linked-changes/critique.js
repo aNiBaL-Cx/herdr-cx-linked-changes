@@ -106,10 +106,19 @@ export async function readCritique(io, c) {
   }
   const bad = [];
   let review = null, newer = null;
-  for (const name of ls.stdout.split("\n").filter((n) => n.endsWith(".json"))) {
+  // Only files that mention the worktree's path, newest first. Read with exec: reviews can pass
+  // readTextFile's 1 MiB limit (exec allows 8 MiB).
+  const all = ls.stdout.split("\n").filter((n) => n.endsWith(".json")).map((n) => `${dir}/${n}`);
+  const found = all.length ? await io.exec("grep", ["-lF", "--", c.worktree, ...all], c.worktree) : { code: 1, stdout: "", stderr: "" };
+  if (found.code > 1) bad.push(`grep: ${found.stderr.trim().split("\n")[0]}`);
+  for (const path of found.stdout.split("\n").filter(Boolean)) {
+    const name = path.slice(dir.length + 1);
     let data;
-    try { data = JSON.parse(await io.read(`${dir}/${name}`)); }
-    catch (e) { bad.push(`${name}: ${e?.message ?? e}`); continue; }
+    try {
+      const r = await io.exec("cat", ["--", path], c.worktree);
+      if (r.code !== 0) throw new Error(r.stderr.trim() || `cat exited with ${r.code}`);
+      data = JSON.parse(r.stdout);
+    } catch (e) { bad.push(`${name}: ${e?.message ?? e}`); continue; }
     if (data?.cwd !== c.worktree) continue;
     if (data.status === "completed") { review = data; break; }
     newer ??= data.status;

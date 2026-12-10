@@ -151,7 +151,7 @@ Minus the paths in the current worktree's `exclude`. The current worktree comes 
 
 ## Repository scope
 
-Discovery looks at every repository in the parent folder. In a folder with many projects that is wasted work, and Edit links fills up with unrelated worktrees. **Repositories** in the panel header (or **Change** in Edit links) picks which repositories automatic discovery looks at.
+Discovery looks at every repository in the parent folder. In a folder with many projects that is wasted work, and Edit links fills up with unrelated worktrees. **Repositories** (the layers icon in the panel header, or **Change** in Edit links) picks which repositories automatic discovery looks at.
 
 A repository is a project (`~/code/api`); a worktree is one checkout of it on a branch (`~/code/api/.worktrees/login`). The scope selects repositories; Edit links selects worktrees for one feature. Each repository is listed once, however many worktrees it has.
 
@@ -179,7 +179,7 @@ Paths are the absolute paths git reports, so the same folder reached through a r
 
 ![Edit links](docs/edit-links.png)
 
-**Edit links** in the panel header opens the editor:
+**Edit links** (the branch icon in the panel header) opens the editor:
 
 - **Discover worktrees on the same branch** turns branch matching on or off for this worktree. Turn it off when a branch name matches by accident.
 - **Included worktrees** lists the current worktree and every worktree the panel shows, each tagged with why: Current, Same branch, Manual link, Back-link. Unchecking a Same branch or Back-link row adds it to `exclude`; unchecking a Manual link removes the link. The row's tooltip says which.
