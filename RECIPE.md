@@ -63,7 +63,7 @@ A Changes panel for the side panel column that shows everything a feature change
 - A repository whose main checkout lives outside the parent folder isn't discovered, even if a worktree of it sits inside.
 - Review covers one worktree at a time; Copy diff is the way to hand over every linked worktree together.
 - Herdr checks a configured executable with its own `PATH`, which can be shorter than the interactive shell's: give the absolute path when `command -v` fails.
-- The panel's keys arrive only while an editor field has focus, so Escape cancels an editor only from a field and terminals keep their Escape.
+- The panel's keys arrive only while an editor field has focus, so Escape cancels an editor only from a field and terminals keep their Escape. Observed on Herdr 0.1.20 in a layout block: code cannot give the panel the keyboard. `focus()` on a `FocusHandle` or an `InputState`, from a task or inside a click, left it with the terminal; only clicking a text field moves it.
 
 ## Done when
 
