@@ -1,4 +1,4 @@
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup, TextView } from "gpui-base";
 import { checking, spaces, panes, focused, exec, run, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
 import { locate } from "./context.js";
@@ -29,16 +29,22 @@ const scopesFile = () => `${appHome()}/data/linked-changes/scopes.json`;
 const actionsFile = () => `${appHome()}/data/linked-changes/review-actions.json`;
 // Diff tabs: commands the panel runs on the shown worktree, each shown in a tab of its own.
 const tabsFile = () => `${appHome()}/data/linked-changes/diff-tabs.json`;
-// The newest completed Critique review of the worktree in $1, as Markdown. Needs jq.
-const CRITIQUE_MD = `for f in $(ls -t "$HOME"/.critique/reviews/*.json 2>/dev/null); do jq -er --arg cwd "$1" 'select(.cwd == $cwd and .status == "completed") | (.hunks | map({key: (.id | tostring), value: .}) | from_entries) as $h | "# \\(.title // "Critique review")\\n\\n" + (.reviewYaml.hunks | map(.markdownDescription + "\\n\\n" + ((.hunkIds // [.hunkId]) | map(select(. != null) | $h[tostring] | select(.) | "\\u0060\\u0060\\u0060diff\\n\\(.rawDiff)\\n\\u0060\\u0060\\u0060") | join("\\n\\n"))) | join("\\n\\n"))' "$f" 2>/dev/null && exit 0; done; echo "No completed Critique review of $1 yet."`;
+// The newest completed Critique review of the worktree in $1, as Markdown, with an Out of date
+// line when the review shows added or removed lines that the diff from $2 (the merge base) to the
+// working tree, untracked files included, no longer has. Context lines are ignored: Critique and
+// git use different context sizes. Needs jq.
+const CRITIQUE_MD = String.raw`cd "$1" || exit 1; t=$(mktemp) || exit 1; trap 'rm -f "$t"' EXIT; { git diff --no-color --no-ext-diff "$2"; git ls-files --others --exclude-standard -z | xargs -0 sed 's/^/+/'; } 2>/dev/null | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' > "$t"; for f in $(ls -t "$HOME"/.critique/reviews/*.json 2>/dev/null); do jq -er --arg cwd "$1" --rawfile changed "$t" 'select(.cwd == $cwd and .status == "completed") | ($changed | split("\n") | map({key: ., value: true}) | from_entries) as $c | ([.hunks[] | select(any(.lines[]; test("^[+-]") and ($c[.] | not)))] | length) as $stale | (.hunks | map({key: (.id | tostring), value: .}) | from_entries) as $h | "# \(.title // "Critique review")\n\n" + (if $stale > 0 then "> **Out of date:** \($stale) of \(.hunks | length) hunks changed since this review. Run the review again.\n\n" else "" end) + (.reviewYaml.hunks | map(.markdownDescription + "\n\n" + ((.hunkIds // [.hunkId]) | map(select(. != null) | $h[tostring] | select(.) | "\u0060\u0060\u0060diff\n\(.rawDiff)\n\u0060\u0060\u0060") | join("\n\n"))) | join("\n\n"))' "$f" 2>/dev/null && exit 0; done; echo "No completed Critique review of $1 yet."`;
 // Starting points for a new diff tab. `git diff <merge base>` compares tracked files only.
 const TEMPLATES = [
   { name: "Ignore whitespace", command: "git", args: ["diff", "-w", "--no-color", "--no-ext-diff", "{{merge_base}}"], format: "diff" },
   { name: "Stat", command: "git", args: ["diff", "--stat", "--no-color", "{{merge_base}}"], format: "text" },
   { name: "Word diff", command: "git", args: ["diff", "--word-diff=plain", "--no-color", "--no-ext-diff", "{{merge_base}}"], format: "text" },
   { name: "Commits", command: "git", args: ["log", "--oneline", "--no-color", "{{merge_base}}..HEAD"], format: "text" },
-  { name: "Critique review", command: "sh", args: ["-c", CRITIQUE_MD, "critique-review", "{{worktree}}"], format: "markdown" },
+  { name: "Critique review", command: "sh", args: ["-c", CRITIQUE_MD, "critique-review", "{{worktree}}", "{{merge_base}}"], format: "markdown" },
 ];
+// Herdr's shipped workspace-chrome mod carries these Lucide icons.
+const icon = (name, size = 12) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
+const withIcon = (name, label) => h_flex().gap(5).items_center().child(icon(name)).when(Boolean(label), (e) => e.child(label));
 const BUILTIN = [
   { name: "Git diff", builtin: true, fetch: false },
   { name: "Git diff · fetch base first", builtin: true, fetch: true },
@@ -211,7 +217,7 @@ export default class LinkedChanges extends View {
     this.groups = []; this.open = null; this.closed = false; this.error = null; this.note = null; this.limited = 0; this.output = null;
     if (loc.on) this.view = "diff";
     this.closeEditor(); this.closeScope(); this.closeActions(); this.closeTab();
-    this.menu = null; this.pending = null; this.reviewError = null;
+    this.menu = null; this.pending = null; this.reviewError = null; this.reviewRoot = null;
     this.setLines([]);
   }
 
@@ -711,24 +717,41 @@ export default class LinkedChanges extends View {
     });
   }
 
-  reviewMenu(g, t) {
-    const open = this.menu === g.root, mode = this.mode_;
-    const trigger = div().id(`review-${g.root}`).h(18).px(6).flex().items_center().rounded(5).border_1().border_color(t.border).cursor_pointer()
-      .text_size(10).text_color(t.muted).hover((s) => s.bg(t.hover)).tooltip("Review this worktree's changes in a new terminal tab")
-      .on_click((_e, cx) => { cx.stop_propagation(); this.menu = g.root; cx.notify(); }).child("Review ▾");
-    const item = (id, label, hint, onClick) => h_flex().id(`review-${id}-${g.root}`).px(8).py(4).gap(8).rounded(4).cursor_pointer().text_size(11).hover((s) => s.bg(t.hover))
+  // The worktree a review runs on: the one picked in the Review menu, else the shown one.
+  reviewGroup() {
+    return this.groups.find((g) => g.root === this.reviewRoot) ?? this.groups.find((g) => g.root === this.ctx?.self?.root) ?? this.groups[0] ?? null;
+  }
+
+  // Diff tabs use the All mode's values, so a review started from one does too.
+  reviewMode() { return this.view === "tab" ? "all" : this.mode_; }
+
+  // One Review menu for the panel: pick a worktree when several are shown, then an action.
+  reviewMenu(t) {
+    const open = this.menu === "review", mode = this.reviewMode(), g = this.reviewGroup();
+    const trigger = div().id("review-menu-button").h(22).px(8).flex().items_center().rounded(5).cursor_pointer()
+      .text_size(11).text_color(t.dim).hover((s) => s.bg(t.hover)).tooltip("Review the changes of a worktree in a new terminal tab")
+      .on_click((_e, cx) => { cx.stop_propagation(); this.menu = open ? null : "review"; cx.notify(); })
+      .child(withIcon("terminal", h_flex().gap(3).items_center().child("Review").child(icon("chevron-down", 10))));
+    const item = (id, label, hint, onClick, active = false) => h_flex().id(`review-${id}`).px(8).py(4).gap(8).rounded(4).cursor_pointer().text_size(11)
+      .when(active, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
-      .child(div().flex_1().text_color(hint ? t.dim : t.foreground).child(label))
+      .child(div().flex_1().min_w(0).truncate().text_color(hint ? t.dim : t.foreground).child(label))
       .when(Boolean(hint), (e) => e.child(div().flex_none().text_size(10).text_color(t.dim).child(hint)));
-    return Popup.new(`review-menu-${g.root}`, trigger).flex_none().anchor("top_right").when(open, (el) => el.content(
-      v_flex().min_w(230).p(4).rounded(6).border_1().border_color(t.border).bg(t.raised).shadow_md()
+    const heading = (text) => div().px(8).pt(4).pb(2).text_size(10).font_semibold().text_color(t.dim).child(text);
+    const run = (a) => (cx) => { if (g) this.review(g, a, cx, mode); };
+    return Popup.new("review-menu", trigger).flex_none().anchor("top_right").when(open, (el) => el.content(
+      v_flex().min_w(240).max_w(360).p(4).rounded(6).border_1().border_color(t.border).bg(t.raised).shadow_md()
         .on_mouse_down_out((_e, cx) => { this.menu = null; cx.notify(); })
-        .children(BUILTIN.map((a, i) => item(`builtin-${i}`, a.name, null, (cx) => this.review(g, a, cx))))
+        .when(this.groups.length > 1, (e) => e.child(heading("WORKTREE"))
+          .children(this.groups.map((x, i) => item(`worktree-${i}`, x.label, x.base?.branch || null, (cx) => { this.reviewRoot = x.root; cx.notify(); }, x === g)))
+          .child(div().my(4).h(1).bg(t.border)))
+        .child(heading(`ACTIONS · ${MODE_LABELS[mode]}`))
+        .children(BUILTIN.map((a, i) => item(`builtin-${i}`, a.name, null, run(a))))
         .children(this.actions.map((a, i) => item(`action-${i}`, a.name,
-          a.modes?.length && !a.modes.includes(mode) ? `${a.modes.map((m) => MODE_LABELS[m]).join(", ")} only` : null, (cx) => this.review(g, a, cx))))
+          a.modes?.length && !a.modes.includes(mode) ? `${a.modes.map((m) => MODE_LABELS[m]).join(", ")} only` : null, run(a))))
         .when(Boolean(this.actionsError), (e) => e.child(div().px(8).py(4).max_w(300).text_size(10).text_color(t.ansi1).child(this.actionsError)))
         .child(div().my(4).h(1).bg(t.border))
-        .child(item("configure", "Configure review actions…", null, (cx) => this.editActions(cx)))));
+        .child(item("configure", withIcon("settings", "Configure review actions…"), null, (cx) => this.editActions(cx)))));
   }
 
   // The command about to run, where, and what it may not match. Shown before any configured
@@ -986,7 +1009,7 @@ export default class LinkedChanges extends View {
   }
 
   groupView(g, t) {
-    const open = !this.collapsed.has(g.root), multi = this.groups.length > 1, review = !this.ctx.on;
+    const open = !this.collapsed.has(g.root), multi = this.groups.length > 1;
     const color = (s) => s === "A" ? t.ansi2 : s === "D" || s === "U" ? t.ansi1 : t.blocked;
     return v_flex().flex_none()
       .when(multi, (e) => e.child(h_flex().id(`group-${g.root}`).flex_none().px(8).py(4).gap(8).items_start().rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
@@ -1000,10 +1023,8 @@ export default class LinkedChanges extends View {
           .child(this.baseLine(g, t) ?? div()))
         .child(div().flex_none().text_size(10).text_color(t.dim).pt(2).child(g.error ? "" : plural(g.total, "file")))
         .when(g.add > 0, (e) => e.child(div().flex_none().pt(2).text_size(10).text_color(t.ansi2).child(`+${g.add}`)))
-        .when(g.del > 0, (e) => e.child(div().flex_none().pt(2).text_size(10).text_color(t.ansi1).child(`−${g.del}`)))
-        .when(review, (e) => e.child(this.reviewMenu(g, t)))))
-      .when(!multi, (e) => e.child(h_flex().px(8).pb(2).gap(6).items_start().child(div().flex_1().min_w(0).child(this.baseLine(g, t) ?? div()))
-        .when(review, (e) => e.child(this.reviewMenu(g, t)))))
+        .when(g.del > 0, (e) => e.child(div().flex_none().pt(2).text_size(10).text_color(t.ansi1).child(`−${g.del}`)))))
+      .when(!multi, (e) => e.child(h_flex().px(8).pb(2).gap(6).items_start().child(div().flex_1().min_w(0).child(this.baseLine(g, t) ?? div()))))
       .when(open, (e) => e
         .children(g.files.map((f) => {
           const id = fileKey(g.root, f.path), slash = f.path.lastIndexOf("/");
@@ -1023,15 +1044,15 @@ export default class LinkedChanges extends View {
     const out = this.output, tab = this.tabs.find((x) => x.name === this.tab), loading = this.ctx?.loading;
     const action = tab?.action ? this.actions.find((a) => a.name === tab.action) : null;
     return v_flex().flex_1().min_h(0)
-      .child(h_flex().flex_none().px(12).py(4).gap(4).items_center().border_b(1).border_color(t.border)
-        .child(div().flex_1().min_w(0).text_size(10).text_color(t.dim).truncate()
-          .child(tab ? `$ ${joinArgs([tab.command, ...tab.args])}` : ""))
-        .when(Boolean(loading), (e) => e.child(div().flex_none().text_size(10).text_color(t.dim).child("Running…")))
-        .when(Boolean(action), (e) => e.child(this.link("tab-action", action.name, t, (cx) => { const g = this.groups.find((x) => x.root === this.ctx?.self?.root); if (g) this.review(g, action, cx, "all"); })
-          .tooltip(`Run the review action "${action.name}" on this worktree, in a new terminal tab`)))
-        .when(Boolean(tab?.action) && !action, (e) => e.child(div().flex_none().text_size(10).text_color(t.blocked).child(`No review action "${tab.action}"`)))
-        .when(Boolean(tab), (e) => e.child(this.link("tab-edit", "Edit", t, (cx) => this.editTab(this.tab, cx))))
-        .child(this.link("tab-refresh", "Refresh", t, (cx) => this.refresh(cx))))
+      .child(h_flex().flex_none().px(8).py(4).gap(4).items_center().border_b(1).border_color(t.border)
+        .when(Boolean(action), (e) => e.child(this.button("tab-action", withIcon("terminal", action.name), t, (cx) => { const g = this.groups.find((x) => x.root === this.ctx?.self?.root); if (g) this.review(g, action, cx, "all"); })
+          .tooltip(`Review action: runs "${action.name}" on this worktree in a new terminal tab, after its confirmation`)))
+        .when(Boolean(tab?.action) && !action, (e) => e.child(div().flex_none().px(4).text_size(10).text_color(t.blocked).child(`No review action "${tab.action}"`)))
+        .child(div().flex_1())
+        .when(Boolean(loading), (e) => e.child(icon("spinner")))
+        .when(Boolean(tab), (e) => e.child(this.link("tab-edit", withIcon("square-pen", "Edit"), t, (cx) => this.editTab(this.tab, cx))
+          .tooltip(`$ ${joinArgs([tab.command, ...tab.args])}`)))
+        .child(this.link("tab-refresh", "Refresh", t, (cx) => this.refresh(cx)).tooltip("Run the tab's command again")))
       .when(Boolean(out?.error), (e) => e.child(div().px(12).py(4).text_size(11).text_color(t.ansi1).child(out.error)))
       .when(Boolean(out) && !out.text && !out.error, (e) => e.child(div().px(12).py(4).text_size(11).text_color(t.dim).child("No output")))
       .when(out?.format === "markdown", (e) => e.child(div().flex_1().min_h(0).relative()
@@ -1079,11 +1100,12 @@ export default class LinkedChanges extends View {
           .children(MODES.map((m) => this.link(`mode-${m}`, MODE_LABELS[m], t, (cx) => this.setMode(m, cx), this.view === "diff" && this.mode === m)))
           .when(!this.ctx?.on, (e) => e
             .children(this.tabs.map((x, i) => this.link(`tab-${i}`, x.name, t, (cx) => this.showTab(x.name, cx), this.view === "tab" && this.tab === x.name)))
-            .child(this.link("tab-new", "+", t, (cx) => this.editTab(null, cx)).tooltip("Add a diff tab: a command whose output the panel shows")))
+            .child(this.link("tab-new", icon("plus"), t, (cx) => this.editTab(null, cx)).tooltip("Add a diff tab: a command whose output the panel shows")))
           .child(div().flex_1())
           .when(files.length > 0 && this.view === "diff", (e) => e
-            .child(this.link("copy-files", "Copy paths", t, (cx) => this.copyFiles(cx)))
-            .child(this.link("copy-diff", "Copy diff", t, (cx) => this.copyDiff(cx)))))
+            .child(this.link("copy-files", withIcon("files", "Copy paths"), t, (cx) => this.copyFiles(cx)))
+            .child(this.link("copy-diff", withIcon("git-compare", "Copy diff"), t, (cx) => this.copyDiff(cx))))
+          .when(!this.ctx?.on && this.groups.length > 0, (e) => e.child(this.reviewMenu(t))))
         .when(Boolean(this.pending), (e) => e.child(this.pendingView(t)))
         .when(this.view === "tab", (e) => e.child(this.tabView(t, size)))
         .when(this.view === "diff", (e) => e.child(div().flex_1().min_h(44).max_h(this.listHeight()).relative().border_b(1).border_color(t.border)

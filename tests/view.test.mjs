@@ -511,7 +511,7 @@ test("the Critique template survives the editor's argument round trip and runs",
   assert.equal(tab.command, "sh");
   assert.equal(tab.args[0], "-c");
   assert.match(tab.args[1], /\.critique\/reviews/);
-  assert.deepEqual(tab.args.slice(2), ["critique-review", "{{worktree}}"]);
+  assert.deepEqual(tab.args.slice(2), ["critique-review", "{{worktree}}", "{{merge_base}}"]);
   assert.equal(view.output.format, "markdown");
   assert.equal(view.output.error, null);
   assert.equal(markdowns.get("tab-md"), `No completed Critique review of ${app} yet.\n`);
@@ -530,6 +530,52 @@ test("a diff tab's review action runs on the shown worktree in the All mode, aft
   assert.equal(view.pending.action.name, "Make review");
   assert.equal(view.pending.mode, "all");
   assert.equal(view.reviewError, null);
+});
+
+test("one Review menu: picks a worktree when several are shown, runs in the shown mode, or All from a diff tab", async () => {
+  const { app } = workspace();
+  const { a } = worktrees(app);
+  writeFileSync(join(app, ".git", "linked-changes.json"), JSON.stringify({ links: [a] }));
+  mkdirSync(H.appHome + "/data/linked-changes", { recursive: true });
+  writeFileSync(H.appHome + "/data/linked-changes/review-actions.json", JSON.stringify({ version: 1, actions: [{ name: "Echo", command: "/bin/echo", args: ["{{worktree}}"] }] }));
+  const view = await mountIn(app, app);
+  await until(() => view.groups.length === 2 && view.actions.length, "two worktrees");
+  assert.ok(!UI.clicks.get(`review-${app}`), "no menu per worktree");
+  view.setMode("committed", cx); await until(() => !view.ctx.loading, "committed");
+  await click(view, "review-menu-button");
+  assert.equal(view.menu, "review");
+  await click(view, "review-worktree-1");
+  assert.equal(view.reviewGroup().root, a);
+  await click(view, "review-action-0");
+  await until(() => view.pending, "pending");
+  assert.equal(view.pending.g.root, a);
+  assert.equal(view.pending.mode, "committed");
+  view.pending = null;
+  await newTab(view, (e) => setTab(e, "T", "/bin/echo", "x", "text"));
+  await click(view, "review-menu-button");
+  await click(view, "review-action-0");
+  await until(() => view.pending, "pending from tab");
+  assert.equal(view.pending.mode, "all");
+});
+
+test("the Critique template prints the review as Markdown and says when it is out of date", async () => {
+  const { app } = workspace();
+  const view = await mountIn(app, app);
+  await newTab(view, async () => { await click(view, `tab-template-4-${view.tabEditor.id}`); });
+  const [tab] = JSON.parse(readFileSync(TABS(), "utf8")).tabs;
+  const dir = join(H.home, ".critique", "reviews");
+  mkdirSync(dir, { recursive: true });
+  const review = (lines) => writeFileSync(join(dir, "r1.json"), JSON.stringify({ id: "r1", updatedAt: 1, status: "completed", cwd: app, title: "Add two",
+    hunks: [{ id: 7, filename: "a.txt", lines, rawDiff: "@@ -1 +1,2 @@\n one\n+two" }],
+    reviewYaml: { hunks: [{ hunkId: 7, markdownDescription: "## Adds a line" }] } }, null, 2));
+  // The panel's exec has no environment to set, so the script runs here with HOME pointed at the test home.
+  const run = () => execFileSync("sh", ["-c", tab.args[1], "x", app, sh(app, "rev-parse", "HEAD")], { cwd: app, env: { ...env, HOME: H.home }, encoding: "utf8" });
+  review([" one", "+two"]);
+  assert.equal(run(), "# Add two\n\n## Adds a line\n\n```diff\n@@ -1 +1,2 @@\n one\n+two\n```\n");
+  review([" one", "+three"]);
+  assert.match(run(), /^# Add two\n\n> \*\*Out of date:\*\* 1 of 1 hunks changed since this review\./);
+  writeFileSync(join(app, "new.txt"), "+three\n".slice(1));
+  assert.doesNotMatch(run(), /Out of date/, "an untracked file's lines count as added");
 });
 
 test("an invalid diff-tabs.json is reported and adds no tabs", async () => {

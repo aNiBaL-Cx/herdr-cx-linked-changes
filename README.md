@@ -43,7 +43,7 @@ It never commits, stages, pushes, switches branches or fixes code. The only thin
 - Visible bases: fallbacks and missing bases are flagged, never hidden.
 - Copy the changed paths, or the whole feature diff for a coding agent to review.
 - Diff tabs: your own commands (`git diff -w`, `git diff --stat`, a Critique review…) whose output the panel shows in a tab next to the modes.
-- A **Review** menu on every worktree: a built-in Git diff, or a command you configured, in a new terminal tab.
+- One **Review** menu: a built-in Git diff, or a command you configured, on a worktree you pick, in a new terminal tab.
 
 ## Install
 
@@ -80,7 +80,7 @@ Each mode shows the **net** difference between two states, not a history. A chan
 - **Output** `diff` shows a unified diff with colours and line numbers, `text` shows the lines as they are, `markdown` renders them.
 - Arguments take the review placeholders, with the All mode's values: `{{repo}} {{worktree}} {{branch}} {{base}} {{merge_base}} {{mode}}`.
 - The command runs when you open the tab, on **Refresh**, and on every panel refresh while the tab is shown. It runs only in the shown worktree, not in linked ones, with a 30 s limit.
-- **Edit** in the tab reopens the form, which also has **Remove**.
+- **Edit** in the tab reopens the form, which also has **Remove**; its tooltip shows the command.
 - **Review action**, optional: the tab gets a button that runs that review action on the shown worktree, in the All mode, with its usual confirmation. Pick "Critique with Claude" for a Critique review tab, so you can remake the review from the tab.
 - Tabs are saved in `diff-tabs.json`, in the same folder as `review-actions.json`, and shared by every panel.
 - Only programs that print text and exit work. Interactive programs, pagers and ANSI colours do not.
@@ -94,7 +94,7 @@ Each mode shows the **net** difference between two states, not a history. A chan
 | Commits | `git log --oneline --no-color {{merge_base}}..HEAD` | text |
 | Critique review | `sh -c <script> critique-review {{worktree}}` | markdown |
 
-The git templates compare tracked files only: untracked files are not in `git diff`. **Critique review** prints, as Markdown, the newest completed review that `critique review` saved in `~/.critique/reviews/` for the worktree. It needs `jq`, and it never runs Critique: make the review with a review action ("Critique with Claude" below), set as the tab's review action or from the Review menu, then refresh the tab.
+The git templates compare tracked files only: untracked files are not in `git diff`. **Critique review** prints, as Markdown, the newest completed review that `critique review` saved in `~/.critique/reviews/` for the worktree. A line **Out of date** at the top counts the hunks whose added or removed lines the current All diff, untracked files included, no longer has. It needs `jq`, and it never runs Critique: make the review with a review action ("Critique with Claude" below), set as the tab's review action or from the Review menu, then refresh the tab.
 
 ## Which worktrees are shown
 
@@ -186,7 +186,7 @@ A repository with no commits compares against the empty tree.
 
 ## Review
 
-Every worktree group has a **Review** menu. It starts a review of that worktree in a **new tab of the current space**, with the worktree as the working directory. It never types into, replaces or interrupts a terminal that already exists, and nothing starts until you pick an item.
+**Review ▾**, at the right of the mode and tab bar, starts a review of one worktree in a **new tab of the current space**, with the worktree as the working directory. With several worktrees shown, the menu lists them first: pick one, then an action; the shown worktree is picked by default. The menu runs in the active mode, and in All from a diff tab. It never types into, replaces or interrupts a terminal that already exists, and nothing starts until you pick an item.
 
 | Item | What it does |
 |---|---|
