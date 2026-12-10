@@ -1,7 +1,7 @@
 // Unit tests for the Critique review reader's freshness check. Run: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { changedLines, compare, freshness, skipped } from "../mods/linked-changes/critique.js";
+import { changedLines, compare, freshness, skipped, closeFences } from "../mods/linked-changes/critique.js";
 
 const diff = (...files) => files.map(([path, body]) => `diff --git ${path} ${path}\nindex 1..2 100644\n--- ${path}\n+++ ${path}\n${body}`).join("\n");
 const hunk = (filename, lines, hunkIndex = 0) => ({ filename, hunkIndex, lines });
@@ -48,4 +48,11 @@ test("freshness: an empty diff after the base moved means the reviewed changes n
 test("freshness: a hunk without a file name or lines throws, so the reader says unknown", () => {
   assert.throws(() => compare([{ lines: ["+x"] }], ""), /hunk 1 has no file name or lines/);
   assert.throws(() => compare([{ filename: "a.js", lines: "+x" }], ""), /hunk 1 has no file name or lines/);
+});
+
+test("a diagram fence Critique leaves open is closed at the next blank line; closed fences stay as they are", () => {
+  assert.equal(closeFences("Text\n\n```diagram\n┌─┐\n└─┘\n\nAfter"), "Text\n\n```diagram\n┌─┐\n└─┘\n```\n\nAfter");
+  assert.equal(closeFences("```js\nconst a = 1;\n\nconst b = 2;\n```\nAfter"), "```js\nconst a = 1;\n\nconst b = 2;\n```\nAfter");
+  assert.equal(closeFences("```diagram\nbox"), "```diagram\nbox\n```");
+  assert.equal(closeFences("No fences"), "No fences");
 });

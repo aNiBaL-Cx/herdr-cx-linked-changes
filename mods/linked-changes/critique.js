@@ -81,12 +81,32 @@ export function freshness(hunks, diff) {
   return { state: "stale", text: `Out of date: ${parts.join("; ")}. Make a new review.` };
 }
 
+// Critique stores a finding's diagram as "```diagram" with no closing fence, ended by a blank line.
+// Closes such a fence there, so it does not swallow the text and the diff blocks after it.
+export function closeFences(text) {
+  const lines = text.split("\n"), out = [];
+  for (let i = 0; i < lines.length; i++) {
+    out.push(lines[i]);
+    if (!/^```/.test(lines[i])) continue;
+    let j = i + 1;
+    while (j < lines.length && !/^```/.test(lines[j])) j++;
+    // Closed by a bare fence: keep the block as it is.
+    if (j < lines.length && lines[j].trim() === "```") { out.push(...lines.slice(i + 1, j + 1)); i = j; continue; }
+    // Unclosed: end it at the first blank line, or before the next fence.
+    let k = i + 1;
+    while (k < j && lines[k].trim() !== "") k++;
+    out.push(...lines.slice(i + 1, k), "```");
+    i = k - 1;
+  }
+  return out.join("\n");
+}
+
 // The review as Markdown: each finding, then the hunks it is about.
 export function reviewMarkdown(review) {
   const byId = new Map(review.hunks.map((h) => [String(h.id), h]));
   const fence = "```";
   return `# ${review.title || "Critique review"}\n\n` + review.reviewYaml.hunks.map((x) =>
-    [x.markdownDescription ?? "", ...(x.hunkIds ?? [x.hunkId]).filter((id) => id != null).map((id) => byId.get(String(id)))
+    [closeFences(x.markdownDescription ?? ""), ...(x.hunkIds ?? [x.hunkId]).filter((id) => id != null).map((id) => byId.get(String(id)))
       .filter(Boolean).map((h) => `${fence}diff\n${h.rawDiff}\n${fence}`)].join("\n\n")).join("\n\n") + "\n";
 }
 

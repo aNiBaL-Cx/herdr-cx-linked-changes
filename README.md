@@ -76,7 +76,7 @@ Each mode shows the **net** difference between two states, not a history. A chan
 
 **+**, after the three modes, adds a tab of your own: a command the panel runs in the shown worktree, its output shown in place of the file list and diff.
 
-![A Critique review tab, with its New review with Claude button](docs/diff-tab-critique.png)
+![A Critique review tab: scope, review time and freshness above the review, and its terminal button](docs/diff-tab-critique.png)
 
 ![The diff tab form with a Preview of the Commits template](docs/diff-tab-form.png)
 
