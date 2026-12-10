@@ -365,6 +365,21 @@ export default class LinkedChanges extends View {
     });
   }
 
+  // The X on a tab: removes it from diff-tabs.json, re-read first so a newer file is not overwritten.
+  removeTab(name, cx) {
+    if (this.tabEditor) return;
+    cx.spawn(async (cx) => {
+      const io = ioFor(null), file = tabsFile();
+      try {
+        const stored = await readTabs(io, file), tabs = stored.tabs.filter((x) => x.name !== name);
+        await saveTabs(io, file, stored.text, tabs);
+        this.tabs = tabs; this.tabsError = null;
+        if (this.view === "tab" && this.tab === name) this.setMode(this.mode, cx);
+      } catch (e) { this.reviewError = `Tab not removed: ${e?.message ?? e}`; }
+      cx.notify();
+    });
+  }
+
   tabEditorView(t) {
     const editor = this.tabEditor;
     const input = (state) => div().h(26).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
@@ -384,7 +399,7 @@ export default class LinkedChanges extends View {
         .child(h_flex().flex_wrap().gap(2).items_center().child(label("Review action"))
           .child(this.link(`tab-action-none-${editor.id}`, "None", t, (cx) => { editor.action = null; cx.notify(); }, !editor.action))
           .children(this.actions.map((a, i) => this.link(`tab-action-${i}-${editor.id}`, a.name, t, (cx) => { editor.action = a.name; cx.notify(); }, editor.action === a.name))))
-        .child(div().text_size(11).text_color(t.dim).child("Review action: a button in the tab that runs that action on the shown worktree, in a new terminal tab, after its confirmation. For example the action that makes the review a Critique review tab shows."))
+        .child(div().text_size(11).text_color(t.dim).child("Review action: a button in the tab that runs that action on the shown worktree, in a new terminal tab, after its confirmation. For example the action that makes the review a Critique tab shows. A linked action leaves the Review menu."))
         .child(div().text_size(11).text_color(t.dim).child("Placeholders in arguments, with the All mode's values: {{repo}} {{worktree}} {{branch}} {{base}} {{merge_base}} {{mode}}. Quote an argument that holds spaces."))
         .child(div().text_size(11).text_color(t.dim).child("Output: diff shows a unified diff with colours and line numbers; text and markdown show it as it is. Interactive programs, pagers and ANSI colours do not work here.")))
       .when(Boolean(editor.error), (e) => e.child(div().flex_none().px(12).py(6).text_size(11).text_color(t.ansi1).child(editor.error)))
@@ -752,7 +767,7 @@ export default class LinkedChanges extends View {
           .child(div().my(4).h(1).bg(t.border)))
         .child(heading(`ACTIONS · ${MODE_LABELS[mode]}`))
         .children(BUILTIN.map((a, i) => item(`builtin-${i}`, a.name, null, run(a))))
-        .children(this.actions.map((a, i) => item(`action-${i}`, a.name,
+        .children(this.actions.map((a, i) => [a, i]).filter(([a]) => !this.tabs.some((x) => x.action === a.name)).map(([a, i]) => item(`action-${i}`, a.name,
           a.modes?.length && !a.modes.includes(mode) ? `${a.modes.map((m) => MODE_LABELS[m]).join(", ")} only` : null, run(a))))
         .when(Boolean(this.actionsError), (e) => e.child(div().px(8).py(4).max_w(300).text_size(10).text_color(t.ansi1).child(this.actionsError)))
         .child(div().my(4).h(1).bg(t.border))
@@ -1104,7 +1119,10 @@ export default class LinkedChanges extends View {
         .child(h_flex().flex_none().px(8).py(5).gap(2).items_center().border_b(1).border_color(t.border)
           .children(MODES.map((m) => this.link(`mode-${m}`, MODE_LABELS[m], t, (cx) => this.setMode(m, cx), this.view === "diff" && this.mode === m)))
           .when(!this.ctx?.on, (e) => e
-            .children(this.tabs.map((x, i) => this.link(`tab-${i}`, x.name, t, (cx) => this.showTab(x.name, cx), this.view === "tab" && this.tab === x.name)))
+            .children(this.tabs.map((x, i) => this.link(`tab-${i}`, h_flex().gap(4).items_center().child(x.name)
+              .child(div().id(`tab-close-${i}`).rounded(3).text_color(t.dim).hover((s) => s.bg(t.hover)).tooltip(`Remove the "${x.name}" tab`)
+                .on_click((_e, cx) => { cx.stop_propagation(); this.removeTab(x.name, cx); }).child(icon("x", 10))),
+              t, (cx) => this.showTab(x.name, cx), this.view === "tab" && this.tab === x.name)))
             .child(this.link("tab-new", icon("plus"), t, (cx) => this.editTab(null, cx)).tooltip("Add a diff tab: a command whose output the panel shows")))
           .child(div().flex_1())
           .when(files.length > 0 && this.view === "diff", (e) => e

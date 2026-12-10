@@ -529,7 +529,26 @@ test("a diff tab's review action runs on the shown worktree in the All mode, aft
   await until(() => view.pending, "pending review");
   assert.equal(view.pending.action.name, "Make review");
   assert.equal(view.pending.mode, "all");
-  assert.equal(view.reviewError, null);
+  assert.equal(view.reviewError, null);  view.pending = null;
+  await click(view, "review-menu-button");
+  render(view);
+  assert.ok(!UI.clicks.get("review-action-0"), "a linked action leaves the Review menu");
+  assert.ok(UI.clicks.get("review-builtin-0"));
+});
+
+test("the X on a diff tab removes it and goes back to the file diff", async () => {
+  const { app } = workspace();
+  const view = await mountIn(app, app);
+  await newTab(view, (e) => setTab(e, "One", "/bin/echo", "1", "text"));
+  await newTab(view, (e) => setTab(e, "Two", "/bin/echo", "2", "text"));
+  await click(view, "tab-close-1");
+  await until(() => view.tabs.length === 1 && view.view === "diff", "removed");
+  assert.deepEqual(JSON.parse(readFileSync(TABS(), "utf8")).tabs.map((x) => x.name), ["One"]);
+  await click(view, "tab-0");
+  await until(() => view.output && !view.ctx.loading, "one shown");
+  await click(view, "tab-close-0");
+  await until(() => view.tabs.length === 0, "all removed");
+  assert.deepEqual(JSON.parse(readFileSync(TABS(), "utf8")).tabs, []);
 });
 
 test("one Review menu: picks a worktree when several are shown, runs in the shown mode, or All from a diff tab", async () => {
