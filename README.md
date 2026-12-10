@@ -76,6 +76,10 @@ Each mode shows the **net** difference between two states, not a history. A chan
 
 **+**, after the three modes, adds a tab of your own: a command the panel runs in the shown worktree, its output shown in place of the file list and diff.
 
+![A Critique review tab, with its Run Critique review button](docs/diff-tab-critique.png)
+
+![The diff tab form with a Preview of the Commits template](docs/diff-tab-form.png)
+
 - The form has a tab name, a command line and **Show as**. A new tab starts from a template chip; change anything before saving.
 - **Show as** Diff shows a unified diff with colours and line numbers, Text shows the lines as they are, Markdown renders them.
 - **Preview** runs the command once and shows its first lines in the form, so a wrong command shows before you save.

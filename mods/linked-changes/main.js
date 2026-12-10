@@ -450,7 +450,7 @@ export default class LinkedChanges extends View {
           .children(FORMATS.map((f) => this.link(`tab-format-${f}-${editor.id}`, f[0].toUpperCase() + f.slice(1), t, (cx) => { editor.format = f; cx.notify(); }, editor.format === f)))
           .child(div().flex_1())
           .child(this.link("tab-preview", withIcon("terminal", editor.previewing ? "Running…" : "Preview"), t, (cx) => this.previewTab(cx)).tooltip("Run the command once and show the start of its output")))
-        .when(Boolean(preview), (e) => e.child(v_flex().id("tab-preview-out").max_h(180).overflow_y_scroll().p(8).rounded(6).bg(t.raised).font_family(mono).text_size(10)
+        .when(Boolean(preview), (e) => e.child(v_flex().id("tab-preview-out").flex_none().max_h(180).overflow_y_scroll().p(8).rounded(6).bg(t.raised).font_family(mono).text_size(10)
           .when(Boolean(preview.error), (x) => x.child(div().text_color(t.ansi1).child(preview.error)))
           .children(previewLines(preview.text).map((l) => div().truncate().text_color(t.foreground).child(l || " ")))
           .when(!preview.error && !preview.text, (x) => x.child(div().text_color(t.dim).child("No output")))))
