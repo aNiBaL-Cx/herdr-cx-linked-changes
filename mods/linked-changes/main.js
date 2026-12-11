@@ -311,11 +311,28 @@ export default class LinkedChanges extends View {
     if (ctx === this.ctx && run === ctx.run && this.open === id && this.view === "diff") this.setLines(capLines(lines));
   }
 
-  // `text`: plain lines, no diff colours or line numbers.
-  setLines(lines, text = false) {
+  // `text`: plain lines, no diff colours or line numbers. `keepGutter`: the review's hunks set it.
+  setLines(lines, text = false, keepGutter = false) {
     this.rows = text ? lines.map((l) => ({ kind: "t", text: untab(l) || " " })) : diffRows(lines);
     this.longest = Math.max(0, ...this.rows.map(row => displayColumns(row.text)));
-    this.gutterChars = Math.max(4, String(Math.max(0, ...this.rows.map(row => row.number ?? 0))).length);
+    if (!keepGutter) this.gutterChars = Math.max(4, String(Math.max(0, ...this.rows.map(row => row.number ?? 0))).length);
+  }
+
+  // Each review hunk's diff rows, from its first @@ (the Index/---/+++ header gives way to a path
+  // row), `hunkRows[finding][hunk]`. Past MAX_LINES rows in all, a hunk keeps only `raw` and shows
+  // as a plain Markdown fence: the rows are not virtualised.
+  setHunks(findings) {
+    let left = MAX_LINES;
+    this.hunkRows = findings.map((f) => f.hunks.map((h) => {
+      const raw = String(h.rawDiff ?? ""), lines = raw.replace(/\n$/, "").split("\n"), first = lines.findIndex((l) => l.startsWith("@@"));
+      const code = first < 0 ? lines : lines.slice(first);
+      if (code.length > left) { left = 0; return { path: h.filename, raw, rows: null }; }
+      left -= code.length;
+      const rows = diffRows(capLines(code));
+      return { path: h.filename, raw, rows, longest: Math.max(0, ...rows.map((r) => displayColumns(r.text))) };
+    }));
+    const numbers = this.hunkRows.flat().flatMap((h) => h.rows ?? []).map((r) => r.number ?? 0);
+    this.gutterChars = Math.max(4, String(Math.max(0, ...numbers)).length);
   }
 
   pick(id, cx) {
@@ -369,7 +386,8 @@ export default class LinkedChanges extends View {
 
   showOutput(output) {
     this.output = output;
-    if (output.format === "markdown") return this.setLines([]);
+    if (output.findings) this.setHunks(output.findings);
+    if (output.format === "markdown") return this.setLines([], false, true);
     const lines = output.text ? output.text.replace(/\n$/, "").split("\n") : [];
     this.setLines(capLines(lines), output.format === "text");
   }
@@ -1002,6 +1020,24 @@ export default class LinkedChanges extends View {
       .child(div().flex_1().min_w(0).truncate().child(text));
   }
 
+  // A review finding: its Markdown, then each hunk it is about as a coloured diff.
+  findingView(f, i, t, size) {
+    return v_flex().gap(8)
+      .when(Boolean(f.markdown.trim()), (e) => e.child(TextView.markdown(`tab-f${i}`, f.markdown).selectable(true)))
+      .children((this.hunkRows?.[i] ?? []).map((h, j) => this.hunkView(h, `tab-f${i}-h${j}`, t, size)));
+  }
+
+  // One hunk: a path row, then its rows in the terminal font, scrolling sideways on its own.
+  hunkView(h, id, t, size) {
+    if (!h.rows) return TextView.markdown(id, "```diff\n" + h.raw + "\n```").selectable(true);
+    return v_flex().id(id).flex_none().rounded(6).border_1().border_color(t.border).overflow_hidden()
+      .font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
+      .when(Boolean(h.path), (e) => e.child(div().id(`${id}-path`).px(12).h(rowHeight(size)).flex_none().flex().items_center().border_b(1).border_color(t.border)
+        .text_color(t.dim).tooltip(h.path).child(div().min_w(0).truncate().child(h.path))))
+      .child(div().id(`${id}-x`).w_full().overflow_x_scroll()
+        .child(v_flex().w_full().min_w(h.longest * charWidth(size) + this.gutter(size) + 20).children(h.rows.map((row) => this.diffRow(row, t, size)))));
+  }
+
   button(id, label, t, onClick, primary = false) {
     return div().id(id).h(26).px(10).flex().items_center().rounded(6).cursor_pointer().text_size(11)
       .bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground).hover((s) => s.bg(primary ? t.solid : t.hover))
@@ -1097,8 +1133,10 @@ export default class LinkedChanges extends View {
         .when(!out && !loading, (e) => e.child(line("tab-idle", policy === "manual" ? "Not run yet: press Refresh to run the command." : "Not run yet.", t.dim)))
         .when(Boolean(out) && !out.text && !out.error, (e) => e.child(line("tab-empty", "No output", t.dim))))
       .when(out?.format === "markdown", (e) => e.child(div().flex_1().min_h(0).relative()
-        .child(v_flex().id("tab-markdown").absolute().inset_0().overflow_y_scroll().px(12).py(8)
-          .child(TextView.markdown("tab-md", out.text).selectable(true)))
+        .child(v_flex().id("tab-markdown").absolute().inset_0().overflow_y_scroll().px(12).py(8).gap(12)
+          .when(!out.findings, (e) => e.child(TextView.markdown("tab-md", out.text).selectable(true)))
+          .when(Boolean(out.findings), (e) => e.child(TextView.markdown("tab-md", `# ${out.title}`).selectable(true))
+            .children(out.findings.map((f, i) => this.findingView(f, i, t, size)))))
         .child(Scrollbar.vertical("tab-markdown").absolute().inset_0())))
       .when(out?.format !== "markdown", (e) => e.child(this.diffArea(t, size)));
   }

@@ -76,7 +76,7 @@ Each mode shows the **net** difference between two states, not a history. A chan
 
 **+**, after the three modes, adds a tab of your own: a command the panel runs in the shown worktree, its output shown in place of the file list and diff.
 
-![A Critique review tab: scope, review time and freshness above the review, and its terminal button](docs/diff-tab-critique.png)
+![A Critique review tab: scope, review time and freshness above the review, each finding followed by its hunk as a coloured diff](docs/diff-tab-critique.png)
 
 ![The diff tab form filled from the Commits template, with its Refresh and Show as choices](docs/diff-tab-form.png)
 
@@ -122,7 +122,9 @@ The git templates compare tracked files only: untracked files are not in `git di
 
 ### Critique review: reading a review, and making one
 
-The **Critique review** tab only reads. It shows, as Markdown, the newest completed review that `critique review` saved in `~/.critique/reviews/` for the worktree, with the time it was made. It runs no command, no AI and nothing paid, so it refreshes on its own. It needs no `jq` or other tool besides `git`.
+The **Critique review** tab only reads. It shows the newest completed review that `critique review` saved in `~/.critique/reviews/` for the worktree, with the time it was made. Each finding is rendered Markdown, followed by the hunks it is about as coloured diffs, like the file diff: a path row, the `@@` header, a line-number gutter, added and removed lines tinted. A hunk wider than the panel scrolls sideways on its own. **Copy output** copies the whole review as Markdown, each hunk in a `diff` fence with its header lines. Past 1,500 diff lines in all, the remaining hunks show as plain Markdown fences, so a very large review stays fast.
+
+![The same review in a narrow panel: the text wraps, each hunk scrolls sideways](docs/diff-tab-critique-narrow.png) It runs no command, no AI and nothing paid, so it refreshes on its own. It needs no `jq` or other tool besides `git`.
 
 Above the review, one line says whether it still describes the worktree:
 
