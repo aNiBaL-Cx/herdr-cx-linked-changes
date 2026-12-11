@@ -78,7 +78,7 @@ Each mode shows the **net** difference between two states, not a history. A chan
 
 ![A Critique review tab: scope, review time and freshness above the review, and its terminal button](docs/diff-tab-critique.png)
 
-![The diff tab form with a Preview of the Commits template](docs/diff-tab-form.png)
+![The diff tab form filled from the Commits template, with its Refresh and Show as choices](docs/diff-tab-form.png)
 
 - The form has a tab name, a command line, **Refresh** and **Show as**. A new tab starts from a template chip; change anything before saving.
 - **Show as** Diff shows a unified diff with colours and line numbers, Text shows the lines as they are, Markdown renders them.
