@@ -311,11 +311,11 @@ export default class LinkedChanges extends View {
     if (ctx === this.ctx && run === ctx.run && this.open === id && this.view === "diff") this.setLines(capLines(lines));
   }
 
-  // `text`: plain lines, no diff colours or line numbers. `keepGutter`: the review's hunks set it.
-  setLines(lines, text = false, keepGutter = false) {
+  // `text`: plain lines, no diff colours or line numbers.
+  setLines(lines, text = false) {
     this.rows = text ? lines.map((l) => ({ kind: "t", text: untab(l) || " " })) : diffRows(lines);
     this.longest = Math.max(0, ...this.rows.map(row => displayColumns(row.text)));
-    if (!keepGutter) this.gutterChars = Math.max(4, String(Math.max(0, ...this.rows.map(row => row.number ?? 0))).length);
+    this.gutterChars = Math.max(4, String(Math.max(0, ...this.rows.map(row => row.number ?? 0))).length);
   }
 
   // Each review hunk's diff rows, from its first @@ (the Index/---/+++ header gives way to a path
@@ -386,8 +386,7 @@ export default class LinkedChanges extends View {
 
   showOutput(output) {
     this.output = output;
-    if (output.findings) this.setHunks(output.findings);
-    if (output.format === "markdown") return this.setLines([], false, true);
+    if (output.format === "markdown") { this.setLines([]); this.hunkRows = null; if (output.findings) this.setHunks(output.findings); return; }
     const lines = output.text ? output.text.replace(/\n$/, "").split("\n") : [];
     this.setLines(capLines(lines), output.format === "text");
   }

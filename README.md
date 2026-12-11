@@ -122,9 +122,9 @@ The git templates compare tracked files only: untracked files are not in `git di
 
 ### Critique review: reading a review, and making one
 
-The **Critique review** tab only reads. It shows the newest completed review that `critique review` saved in `~/.critique/reviews/` for the worktree, with the time it was made. Each finding is rendered Markdown, followed by the hunks it is about as coloured diffs, like the file diff: a path row, the `@@` header, a line-number gutter, added and removed lines tinted. A hunk wider than the panel scrolls sideways on its own. **Copy output** copies the whole review as Markdown, each hunk in a `diff` fence with its header lines. Past 1,500 diff lines in all, the remaining hunks show as plain Markdown fences, so a very large review stays fast.
+The **Critique review** tab only reads. It shows the newest completed review that `critique review` saved in `~/.critique/reviews/` for the worktree, with the time it was made. Each finding is rendered Markdown, followed by the hunks it is about as coloured diffs, like the file diff: a path row, the `@@` header, a line-number gutter, added and removed lines tinted. A hunk wider than the panel scrolls sideways on its own. **Copy output** copies the whole review as Markdown, each hunk in a `diff` fence with its header lines. Past 1,500 diff lines in all, the remaining hunks show as plain Markdown fences, so a very large review stays fast. It runs no command, no AI and nothing paid, so it refreshes on its own. It needs no `jq` or other tool besides `git`.
 
-![The same review in a narrow panel: the text wraps, each hunk scrolls sideways](docs/diff-tab-critique-narrow.png) It runs no command, no AI and nothing paid, so it refreshes on its own. It needs no `jq` or other tool besides `git`.
+![The same review in a narrow panel: the text wraps, each hunk scrolls sideways](docs/diff-tab-critique-narrow.png)
 
 Above the review, one line says whether it still describes the worktree:
 
