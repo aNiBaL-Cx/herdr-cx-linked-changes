@@ -56,3 +56,7 @@ export const theme = () => new Proxy({}, {
   },
 });
 export const settings = () => ({ font_family: "Mono", font_size: 13 });
+// Mod commands: `H.command("next-tab")` delivers one to the view's pending nextCommand().
+let deliver = null;
+export const nextCommand = () => new Promise((r) => { deliver = r; });
+H.command = (name) => { const d = deliver; deliver = null; d?.(name); };

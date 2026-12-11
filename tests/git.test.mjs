@@ -461,6 +461,9 @@ test("diff tabs file: persists, keeps order, refuses bad entries and stale write
       [{ ...stat, refresh: "always" }, /"refresh" must be one of manual, open, auto/],
       [{ name: "R", reader: "other", format: "markdown" }, /"reader" must be one of critique/],
       [{ name: "R", reader: "critique", command: "sh", format: "markdown" }, /a reader tab has no command/],
+      [{ name: "R", reader: "critique", format: "markdown", notes: "notes/{{ticket}}.md" }, /"R": the notes file must be an absolute path/],
+      [{ name: "R", reader: "critique", format: "markdown", notes: 7 }, /"notes" must be a file path/],
+      [{ ...stat, notes: "~/n.md" }, /only a reader tab has a notes file/],
     ]) await assert.rejects(saveTabs(writer, file, s.text, [bad]), why);
     assert.deepEqual((await readTabs(io, file)).tabs, [ai, stat]);
 

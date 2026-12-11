@@ -43,6 +43,7 @@ It never commits, stages, pushes, switches branches or fixes code. The only thin
 - Visible bases: fallbacks and missing bases are flagged, never hidden.
 - Copy the changed paths, or the whole feature diff for a coding agent to review.
 - Diff tabs: your own commands (`git diff -w`, `git diff --stat`, a Critique review…) whose output the panel shows in a tab next to the modes.
+- Notes on Critique findings, appended to a Markdown file you choose (an Obsidian ticket note, say), each with a verbatim copy of the lines it is about.
 - One **Review** menu: the diff of a worktree you pick in git's pager, in a new terminal tab.
 
 ## Install
@@ -76,7 +77,7 @@ Each mode shows the **net** difference between two states, not a history. A chan
 
 **+**, after the three modes, adds a tab of your own: a command the panel runs in the shown worktree, its output shown in place of the file list and diff.
 
-![A Critique review tab: scope, review time and freshness above the review, and its terminal button](docs/diff-tab-critique.png)
+![A Critique review tab: scope, review time and freshness above the review, each finding followed by its hunk as a coloured diff](docs/diff-tab-critique.png)
 
 ![The diff tab form filled from the Commits template, with its Refresh and Show as choices](docs/diff-tab-form.png)
 
@@ -108,6 +109,7 @@ Each mode shows the **net** difference between two states, not a history. A chan
 - Tabs are saved in `~/.config/herdr-app/data/linked-changes/diff-tabs.json` and shared by every panel. A file that is not valid is reported and never overwritten.
 - Only programs that print text and exit work. Interactive programs, pagers and ANSI colours do not.
 - Diff tabs are hidden on a remote machine.
+- **Switch tabs without the mouse**: the commands `linked-changes.next-tab` and `linked-changes.previous-tab` show the mode or diff tab beside the shown one, wrapping around. Run them from the command palette ("Linked Changes: next tab"), bind them to keys in `keys.json` (`"ctrl-alt-]": "linked-changes.next-tab"`), or from a script with `herdr-app do linked-changes.next-tab`. Every shown panel follows. They do nothing while a form is open or a review waits to run. Passing over a tab that refreshes on open runs its command, as a click would.
 
 | Template | Command | Output |
 |---|---|---|
@@ -121,7 +123,9 @@ The git templates compare tracked files only: untracked files are not in `git di
 
 ### Critique review: reading a review, and making one
 
-The **Critique review** tab only reads. It shows, as Markdown, the newest completed review that `critique review` saved in `~/.critique/reviews/` for the worktree, with the time it was made. It runs no command, no AI and nothing paid, so it refreshes on its own. It needs no `jq` or other tool besides `git`.
+The **Critique review** tab only reads. It shows the newest completed review that `critique review` saved in `~/.critique/reviews/` for the worktree, with the time it was made. Each finding is rendered Markdown, followed by the hunks it is about as coloured diffs, like the file diff: a path row, the `@@` header, a line-number gutter, added and removed lines tinted. A hunk wider than the panel scrolls sideways on its own. **Copy output** copies the whole review as Markdown, each hunk in a `diff` fence with its header lines. Past 1,500 diff lines in all, the remaining hunks show as plain Markdown fences, so a very large review stays fast. It runs no command, no AI and nothing paid, so it refreshes on its own. It needs no `jq` or other tool besides `git`.
+
+![The same review in a narrow panel: the text wraps, each hunk scrolls sideways](docs/diff-tab-critique-narrow.png)
 
 Above the review, one line says whether it still describes the worktree:
 
@@ -134,6 +138,47 @@ A review file that cannot be parsed is named, a newer review still running is me
 Making a review is a separate, explicit step: the tab's **New review with Claude** button. It shows the command and its scope, and starts only after **Run**, in a new terminal tab. It runs a short `sh -c` script: `critique review {{merge_base}} --agent claude`, with `CLAUDE_CODE_EXECUTABLE` set to your `claude`, so Critique's adapter uses your Claude Code rather than the old one it bundles. The terminal's login shell has your `PATH` (Herdr's own may lack `~/.bun/bin`). The tab picks the new review up on its next refresh. Edit the script to use another agent or model. No refresh ever starts it.
 
 Limits of the freshness check: a Critique review file records no base commit, so the check compares content. Moving a change within a file with no text change, or changes in files Critique skips (lockfiles, `.d.ts`, `.min.js` and similar, as of Critique 0.5.0), go unnoticed.
+
+### Notes on review findings
+
+Press **+ Note** under a finding, write, and press **Add note**. The note is appended to a Markdown file and shows under its finding from then on.
+
+![A note under the first finding of a Critique review; the notes file's path above the review](docs/critique-notes.png)
+
+**Where notes go.** The line above the review names the file before the first note is written. By default it is `~/.config/herdr-app/data/linked-changes/notes/<repo>/<branch>.md`, which needs no setup. To keep notes with your own, open the tab's form (Edit) and set **Notes file**: an absolute path or one starting with `~/`, ending in `.md`, with these placeholders:
+
+- `{{ticket}}`: a ticket ID such as `ABC-123`. Taken from the branch in upper case (`feat/ABC-123-x`), then from the space name, then from the branch in any case (`user/abc-123-title`), and upper-cased. With no ticket ID the default file is used, and the line above the review says so.
+- `{{branch}}`: the branch, with `/` made `-`.
+- `{{repo}}`: the repository's folder name.
+
+For example `~/Notes/Tickets/{{ticket}}/review-notes.md`. Linked worktrees of one ticket then share one file; each note records its repository, and a tab shows only its own repository's notes. The line above the review counts the others. The file's folder is created with the first note; nothing else is.
+
+**What a note holds.** Each note starts at an `<!-- lc-note -->` line, then the finding's title, the time, repository, branch and line, the repository and path of the change, and a `diff` block with the finding's lines copied verbatim (its context lines included), then your text:
+
+````markdown
+<!-- lc-note -->
+## 4. Submit hands the trimmed code to the parent
+2026-12-11 11:42 · shop-web · feat/discount-codes · near line 5
+
+`shop-web: src/DiscountField.tsx`
+```diff
++    <form onSubmit={(e) => { e.preventDefault(); onApply(code.trim()); }}>
+```
+
+Trim is right, but an empty code still calls onApply. Guard it.
+````
+
+The copied lines, not a line number, tie a note to the change. A note shows under the first finding whose lines contain its lines in order, so you can trim the `diff` block down to the one line you mean, and the note still finds its finding. Trailing spaces are ignored. A note no finding of the shown review holds (a newer review grouped the changes differently, say) is listed under **Other notes**, with its lines; it is never hidden. With no completed review, every note of the repository is listed there.
+
+**When the code changes.** A note compares its `+` and `-` lines with `git diff <merge base>` now. A change that only moved is still current. Otherwise the note says one of:
+
+- **Changed since this note**: its file still differs, but not with all of its lines, in order.
+- **The file no longer differs from the base**: the change is gone, or was merged into the base.
+- **Cannot tell**: `git diff` failed, or the quote has no `+` or `-` line left.
+
+**Editing.** The panel only appends: it never rewrites what is in the file. Edit, reorder or delete notes in the file itself (in Obsidian, say); text you add after a note belongs to it, and anything before the first `lc-note` line is left alone. A write that finds the file changed since it was read reads it again and appends once more; a second refusal is reported, and your text stays in the box. A file that cannot be read (over 1 MiB, say) is reported, and **+ Note** is hidden until it reads again. Escape closes an empty box only. While a box is open, a new context waits behind **Switch**, as it does for the forms. Switching to another mode or tab keeps the box: a bar says "Unsaved note on …", with **Show** and **Discard**.
+
+**Privacy.** Notes are never sent anywhere. The notes file holds copies of your source lines, so it travels wherever the folder you chose syncs. Note text shows as plain text in the panel: a link or image in it loads nothing.
 
 ## Which worktrees are shown
 
@@ -274,6 +319,7 @@ The panel watches each shown worktree's folder and refreshes after changes, at m
 - Review works on one worktree at a time; there is no review of all linked worktrees together yet. Use Copy diff for that.
 - Review is hidden on a remote machine.
 - On a remote machine the panel polls instead of watching folders, and Edit links is hidden.
+- Notes: `{{ticket}}` can take a word that only looks like a ticket ID (`fix/utf-8-names` gives `UTF-8`, `release-2024` gives `RELEASE-2024`). A ticket taken from the space name follows the space: rename it and new notes go to another file. A pattern cannot match a folder by prefix (`ABC-123 Some title/`). A renamed file reads as "no longer differs". Notes attach to whole findings; for one line, trim the quoted lines in the file. Edit and delete only in the file. A refresh that read the file just before a note was added can hide that note until the next refresh.
 - Herdr never updates a cloned layout. When Herdr changes `main`, clone it again and point the Changes panel at `linked-changes`.
 
 ## Uninstall
@@ -306,4 +352,4 @@ Tested with Herdr 0.1.20.
 
 `npm run typecheck` needs Herdr installed and network access for `npx`. It copies `herdr.d.ts` and `gpui-kit.d.ts` from `${HERDR_APP_HOME:-$HOME/.config/herdr-app}` into `mods/linked-changes/` (gitignored) and runs `tsc` 5 with `--strict false`. CI does not run it, because the declaration files are not in this repository..
 
-The tests build throwaway repositories and worktrees in a temp folder and cover discovery, links, back-links, excludes, the three modes, bases and fallbacks, saving, repository scope (including the number of `git worktree list` runs), and commands: argument splitting and placeholder expansion, the diff tabs file and its refresh policies, the Critique reader's freshness check (`tests/critique.test.mjs`), the built-in diff in all three modes in a worktree with spaces in its path, per-worktree bases, fetch and its failures, and missing programs. `tests/context.test.mjs` runs the context resolver on sanitised `focused()`/`panes()`/`spaces()` snapshots from a live Herdr (`tests/fixtures`). `tests/view.test.mjs` drives the view through mocked `herdr`, `gpui-kit` and `gpui-base` modules (`tests/mocks`): mounting, the three editors and Escape, the `checking()` guard, and what a context change does to an open form. It does not exercise real GPUI rendering or native key delivery, so check those by hand in Herdr.
+The tests build throwaway repositories and worktrees in a temp folder and cover discovery, links, back-links, excludes, the three modes, bases and fallbacks, saving, repository scope (including the number of `git worktree list` runs), and commands: argument splitting and placeholder expansion, the diff tabs file and its refresh policies, the Critique reader's freshness check (`tests/critique.test.mjs`), the notes file format, anchors, paths and ticket IDs (`tests/notes.test.mjs`), the built-in diff in all three modes in a worktree with spaces in its path, per-worktree bases, fetch and its failures, and missing programs. `tests/context.test.mjs` runs the context resolver on sanitised `focused()`/`panes()`/`spaces()` snapshots from a live Herdr (`tests/fixtures`). `tests/view.test.mjs` drives the view through mocked `herdr`, `gpui-kit` and `gpui-base` modules (`tests/mocks`): mounting, the three editors and Escape, the `checking()` guard, what a context change does to an open form, and adding notes (a stale write, a read error, a refresh and a context change with a note open). It does not exercise real GPUI rendering or native key delivery, so check those by hand in Herdr.

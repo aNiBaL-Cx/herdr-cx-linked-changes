@@ -6,7 +6,7 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { H } from "herdr";
@@ -789,4 +789,197 @@ test("an invalid diff-tabs.json is reported and adds no tabs", async () => {
   const view = await mountIn(app, app);
   assert.equal(view.tabs.length, 0);
   assert.match(view.tabsError, /"format" must be one of diff, text, markdown/);
+});
+
+test("next-tab and previous-tab cycle the modes and diff tabs, wrap around, and wait for an open form", async () => {
+  const { app } = workspace();
+  const view = await mountIn(app, app);
+  await newTab(view, (e) => setTab(e, "One", "/bin/echo", "1", "text"));
+  await click(view, "mode-all");
+  const shown = () => view.view === "tab" ? view.tab : view.mode;
+  const send = async (name) => { H.command(name); await tick(); };
+  await send("next-tab"); assert.equal(shown(), "committed");
+  await send("next-tab"); await send("next-tab"); assert.equal(shown(), "One");
+  await send("next-tab"); assert.equal(shown(), "all", "wraps to All");
+  await send("previous-tab"); assert.equal(shown(), "One", "wraps back to the last tab");
+  await send("unknown"); assert.equal(shown(), "One");
+  await click(view, "tab-new");
+  await until(() => view.tabEditor, "tab editor");
+  await send("previous-tab"); assert.equal(shown(), "One", "ignored while a form is open");
+  pressEscape(view);
+  await until(() => !view.ctx.loading, "settled");
+});
+
+test("a Critique review shows each finding as Markdown and its hunks as coloured diff rows; Copy output stays Markdown", async () => {
+  const { app } = workspace();
+  const view = await mountIn(app, app);
+  await newTab(view, async () => { await click(view, `tab-template-4-${view.tabEditor.id}`); });
+  const dir = join(H.home, ".critique", "reviews");
+  mkdirSync(dir, { recursive: true });
+  const header = "Index: a.txt\n===================================================================\n--- a.txt\t\n+++ a.txt\t\n";
+  const big = Array.from({ length: 1600 }, (_, i) => `+line ${i}`).join("\n");
+  writeFileSync(join(dir, "r1.json"), JSON.stringify({ status: "completed", cwd: app, title: "Add two",
+    hunks: [{ id: 1, filename: "a.txt", hunkIndex: 0, lines: [" one", "+two"], rawDiff: `${header}@@ -99999,1 +99999,2 @@\n one\n+two\n` },
+      { id: 2, filename: "big.txt", hunkIndex: 0, lines: [], rawDiff: `@@ -0,0 +1,1600 @@\n${big}` }],
+    reviewYaml: { hunks: [{ hunkId: 1, markdownDescription: "## Adds a line" }, { hunkIds: [1, 2], markdownDescription: "## Big" }] } }));
+  await click(view, "tab-refresh"); await until(() => !view.ctx.loading && !view.ctx.execing && view.output?.findings, "read");
+  render(view);
+  assert.equal(markdowns.get("tab-md"), "# Add two");
+  assert.equal(markdowns.get("tab-f0"), "## Adds a line");
+  assert.equal(markdowns.get("tab-f1"), "## Big");
+  const [first] = view.hunkRows[0];
+  assert.equal(first.path, "a.txt");
+  assert.deepEqual(first.rows.map((r) => [r.kind, r.number, r.text]), [["@", undefined, "@@ -99999,1 +99999,2 @@"], [" ", 99999, "one"], ["+", 100000, "two"]],
+    "the Index/===/---/+++ header gives way to the path row");
+  assert.equal(first.longest, "@@ -99999,1 +99999,2 @@".length, "width from the code rows, not the === line");
+  assert.equal(view.gutterChars, 6, "the gutter fits the largest line number over all hunks");
+  assert.ok(view.hunkRows[1][0].rows, "the same hunk again under another finding");
+  assert.equal(view.hunkRows[1][1].rows, null, "past 1,500 rows a hunk is not turned into rows");
+  assert.match(markdowns.get("tab-f1-h1"), /^```diff\n@@ -0,0 \+1,1600 @@\n\+line 0\n/, "it shows as a plain fence instead");
+  let copied = null;
+  cx.write_to_clipboard = (t) => { copied = t; };
+  await click(view, "tab-copy");
+  delete cx.write_to_clipboard;
+  assert.match(copied, /^# Add two\n\n## Adds a line\n\n```diff\nIndex: a\.txt\n/, "Copy output copies the Markdown, headers included");
+});
+
+// Notes on Critique findings: a review of `app` whose one hunk has two findings, by lineRange.
+async function reviewWithNotes(pattern) {
+  const { dir, app } = workspace();
+  const view = await mountIn(app, app);
+  await newTab(view, async (e) => { await click(view, `tab-template-4-${e.id}`); if (pattern) e.notes.set_value(pattern); });
+  const reviews = join(H.home, ".critique", "reviews");
+  mkdirSync(reviews, { recursive: true });
+  writeFileSync(join(reviews, "r1.json"), JSON.stringify({ id: "r1", createdAt: Date.UTC(2026, 0, 2), status: "completed", cwd: app, title: "Add two",
+    hunks: [{ id: 1, filename: "a.txt", hunkIndex: 0, newStart: 1, lines: [" one", "+two"], rawDiff: "@@ -1 +1,2 @@\n one\n+two" }],
+    reviewYaml: { hunks: [{ hunkId: "1", lineRange: [1, 1], markdownDescription: "## Keeps one" }, { hunkId: "1", lineRange: [2, 2], markdownDescription: "## Adds two" }] } }));
+  await click(view, "tab-refresh");
+  await until(() => !view.ctx.loading && !view.ctx.execing && view.output?.findings?.length === 2, "review with findings");
+  render(view);
+  return { dir, app, view };
+}
+const writeNote = async (view, index, text) => {
+  await click(view, `note-add-${index}`);
+  view.draft.state.set_value(text);
+  await click(view, "note-save");
+  await until(() => !view.draft?.saving, "saved");
+};
+
+test("notes: added under its finding, appended to the file with the quoted line, path shown before the first note", async () => {
+  const { dir, view } = await reviewWithNotes(join("~", "vault", "{{repo}}.md"));
+  const file = join(H.home, "vault", "app.md");
+  assert.equal(view.output.notebook.path, file);
+  assert.match(view.output.notebook.text ?? "none", /none/);
+  render(view);
+  assert.ok(UI.clicks.get("note-add-1"), "a + Note per finding");
+  await writeNote(view, 1, "Why two?");
+  assert.equal(view.draft, null);
+  const text = readFileSync(file, "utf8");
+  assert.match(text, /<!-- lc-note -->\n## Adds two\n\d{4}-\d\d-\d\d \d\d:\d\d · app · main · near line 2\n\n`app: a\.txt`\n```diff\n\+two\n```\n\nWhy two\?\n$/);
+  assert.deepEqual([view.notesFor(0).length, view.notesFor(1).length, view.notesFor(-1).length], [0, 1, 0]);
+  // Hand edits in the file are kept; the next note is appended after them.
+  writeFileSync(file, text + "\nadded in Obsidian\n");
+  await writeNote(view, 0, "first line");
+  assert.ok(readFileSync(file, "utf8").startsWith(text + "\nadded in Obsidian\n"));
+  assert.ok(dir);
+});
+
+test("notes: a stale write is retried once; a second refusal keeps the text; a read error disables adding", async () => {
+  const { view } = await reviewWithNotes("");
+  const real = H.write;
+  let refusals = 1;
+  H.write = async (path, text, expected) => { if (refusals-- > 0) throw new Error("The file changed outside Herdr"); return real(path, text, expected); };
+  await writeNote(view, 0, "one");
+  assert.equal(view.draft, null, "retried and saved");
+  refusals = 2;
+  await writeNote(view, 0, "two");
+  assert.match(view.draft.error, /Not saved: .*changed outside Herdr.*still here/);
+  assert.equal(view.draft.state.value(), "two");
+  H.write = real;
+  await click(view, "note-cancel");
+  const state = view.draft;
+  assert.equal(state, null);
+  const realRead = H.read;
+  H.read = (path) => path.endsWith(".md") ? Promise.reject(new Error("too big")) : realRead(path);
+  await click(view, "tab-refresh");
+  await until(() => !view.ctx.loading && !view.ctx.execing, "read");
+  UI.clicks.clear(); render(view);
+  assert.match(view.output.notebook.error, /too big/);
+  assert.equal(UI.clicks.has("note-add-0"), false);
+  H.read = realRead;
+});
+
+test("notes: an open note survives a refresh and holds a context change; Escape keeps written text", async () => {
+  const { dir, view } = await reviewWithNotes("");
+  await click(view, "note-add-0");
+  const state = view.draft.state;
+  state.set_value("half written");
+  await click(view, "tab-refresh");
+  await until(() => !view.ctx.loading && !view.ctx.execing, "refresh");
+  assert.equal(view.draft?.state, state);
+  pressEscape(view);
+  assert.equal(view.draft?.state, state, "Escape never drops text");
+  withTerminal(join(dir, "code", "other"));
+  await tickNow(view);
+  assert.equal(view.draft?.state, state, "held");
+  await click(view, "next-switch");
+  assert.equal(state.released, true);
+});
+
+test("notes: {{ticket}} without a ticket uses the default file and says so; Use a command clears the setting", async () => {
+  const { view } = await reviewWithNotes("~/vault/{{ticket}}.md");
+  assert.match(view.output.notebook.path, /data\/linked-changes\/notes\/app\/main\.md$/);
+  assert.match(view.output.notebook.fallback, /No ticket ID/);
+  assert.equal(JSON.parse(readFileSync(TABS(), "utf8")).tabs[0].notes, "~/vault/{{ticket}}.md");
+  await click(view, "tab-edit");
+  await until(() => view.tabEditor, "editor");
+  assert.equal(view.tabEditor.notes.value(), "~/vault/{{ticket}}.md");
+  view.tabEditor.notes.set_value("vault/x.md");
+  await click(view, "tab-save");
+  await until(() => view.tabEditor.error, "save error");
+  assert.match(view.tabEditor.error, /Not saved: .*absolute path/);
+  await click(view, "tab-reader-drop");
+  assert.equal(view.tabEditor.notes.value(), "");
+});
+
+test("notes: an open note box hidden by another mode shows a bar with Show and Discard; with no findings it sits under Other notes", async () => {
+  const { app, view } = await reviewWithNotes("");
+  await click(view, "note-add-1");
+  const state = view.draft.state;
+  state.set_value("keep me");
+  await click(view, "mode-all");
+  await until(() => !view.ctx.loading, "all");
+  UI.clicks.clear(); render(view);
+  assert.ok(UI.clicks.get("note-show"), "the bar says a note is open");
+  await click(view, "note-show");
+  await until(() => view.view === "tab" && view.output?.findings && !view.ctx.loading && !view.ctx.execing, "back on the tab");
+  UI.clicks.clear(); render(view);
+  assert.equal(UI.clicks.has("note-show"), false);
+  assert.ok(UI.clicks.get("note-save"), "the box is shown again");
+  // The review goes away: the box stays, under Other notes.
+  rmSync(join(H.home, ".critique", "reviews", "r1.json"));
+  await click(view, "tab-refresh");
+  await until(() => !view.ctx.loading && !view.ctx.execing && !view.output?.findings, "no review");
+  UI.clicks.clear(); render(view);
+  assert.ok(UI.clicks.get("note-save"), "box under Other notes");
+  await click(view, "mode-all");
+  await until(() => !view.ctx.loading, "all");
+  await click(view, "note-discard");
+  assert.equal(view.draft, null); assert.equal(state.released, true);
+  assert.ok(app);
+});
+
+test("notes: two findings with the same lines get one box, under the first", async () => {
+  const { app } = workspace();
+  const view = await mountIn(app, app);
+  await newTab(view, async (e) => { await click(view, `tab-template-4-${e.id}`); });
+  const reviews = join(H.home, ".critique", "reviews");
+  mkdirSync(reviews, { recursive: true });
+  writeFileSync(join(reviews, "r1.json"), JSON.stringify({ status: "completed", cwd: app, title: "t",
+    hunks: [{ id: 1, filename: "a.txt", hunkIndex: 0, newStart: 1, lines: [" one", "+two"], rawDiff: "@@ -1 +1,2 @@\n one\n+two" }],
+    reviewYaml: { hunks: [{ hunkId: 1, markdownDescription: "## A" }, { hunkId: 1, markdownDescription: "## B" }] } }));
+  await click(view, "tab-refresh");
+  await until(() => !view.ctx.loading && !view.ctx.execing && view.output?.findings?.length === 2, "findings");
+  await click(view, "note-add-1");
+  assert.equal(view.draftAt(), 0);
 });

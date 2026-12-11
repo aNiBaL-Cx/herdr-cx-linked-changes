@@ -1,8 +1,9 @@
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup, TextView } from "gpui-base";
-import { checking, spaces, panes, focused, exec, run, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
+import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup, TextView, TextareaState, Textarea } from "gpui-base";
+import { checking, spaces, panes, focused, exec, run, nextCommand, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
 import { locate } from "./context.js";
 import { readCritique, stamp } from "./critique.js";
+import { NOTE_PLACEHOLDERS, notesPath, anchorOf, belongs, noteStatus, parseNotes, addNote, noteTime } from "./notes.js";
 import { info, collect, scan, fileDiff, readConfig, gitDirOf, save, resolve, tilde, basename, dirname, repositories, readScopes, scopeOf, saveScope, MODES, READ, CONFIG_FILE, readTabs, saveTabs, checkTab, readActions, policyOf, FORMATS, REFRESH, PLACEHOLDERS, splitArgs, joinArgs, expand, reviewContext, scopeLine, diffCommand, hasCommand } from "./git.js";
 
 // Linked Changes: everything a feature changed, in the focused worktree and in the worktrees
@@ -32,7 +33,11 @@ function formTab(editor) {
   const name = editor.name.value().trim(), refresh = editor.refresh;
   /** @type {any} */
   let tab;
-  if (editor.reader) tab = { name, reader: editor.reader, format: "markdown", refresh };
+  if (editor.reader) {
+    tab = { name, reader: editor.reader, format: "markdown", refresh };
+    const notes = editor.notes.value().trim();
+    if (notes) tab.notes = notes;
+  }
   else {
     const [command = "", ...args] = splitArgs(editor.cmd.value());
     tab = { name, command, args, format: editor.format, refresh };
@@ -70,6 +75,19 @@ const TEMPLATES = [
   { name: "Critique review", reader: "critique", format: "markdown", refresh: "auto",
     run: { name: "New review with Claude", command: "sh", args: ["-c", CRITIQUE_RUN, "critique-review", "{{merge_base}}"] } },
 ];
+// Notes on Critique findings (notes.js): the default file, and what each placeholder becomes.
+const defaultNotes = () => `${appHome()}/data/linked-changes/notes/{{repo}}/{{branch}}.md`;
+const NOTE_TIPS = {
+  ticket: "A ticket ID such as ABC-123: from the branch name, else from the space name",
+  branch: "The branch, with / made -",
+  repo: "The repository's folder name",
+};
+const sameFiles = (a, b) => JSON.stringify(a.files) === JSON.stringify(b.files);
+const NOTE_STATUS = {
+  changed: "Changed since this note: its quoted lines are not all in the diff now.",
+  gone: "The file no longer differs from the base.",
+  unknown: "Cannot tell whether this note still matches the diff.",
+};
 const REFRESH_LABELS = { manual: "Manual", open: "On open", auto: "Automatic" };
 // Herdr's shipped workspace-chrome mod carries these Lucide icons.
 const icon = (name, size = 12) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
@@ -136,13 +154,32 @@ export default class LinkedChanges extends View {
     if (checking()) return;
     this.refresh(cx);
     cx.timer.every(500, cx => this.tick(cx));
+    // `herdr-app do linked-changes.next-tab`, the palette or a key bound in keys.json.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const name = await nextCommand();
+        try { this.command(name, cx); } catch (e) { this.note = `${name}: ${e?.message ?? e}`; }
+        cx.notify();
+      }
+    });
+  }
+
+  // "next-tab" / "previous-tab": the mode or diff tab beside the shown one, wrapping around.
+  // Ignored while a form is open or a review waits to run.
+  command(name, cx) {
+    const step = { "next-tab": 1, "previous-tab": -1 }[name];
+    if (!step || this.busy()) return;
+    const items = [...MODES.map((m) => ["diff", m]), ...(this.ctx?.on ? [] : this.tabs.map((x) => ["tab", x.name]))];
+    const at = items.findIndex(([view, key]) => view === this.view && key === (view === "tab" ? this.tab : this.mode));
+    const [view, key] = items[(at + step + items.length) % items.length];
+    if (view === "tab") this.showTab(key, cx); else this.setMode(key, cx);
   }
 
   // Cheap reads only, so render can call it to keep `last` current.
   loc() { return locate({ spaces: spaces(), panes: panes(), focused: focused(), home: home() }, this.last); }
 
   // An open form or a review waiting to run: a new context waits for it (see refresh).
-  busy() { return Boolean(this.editor || this.scopeEditor || this.tabEditor || this.pending); }
+  busy() { return Boolean(this.editor || this.scopeEditor || this.tabEditor || this.pending || this.draft); }
 
   tick(cx) {
     const ctx = this.ctx, now = Date.now(), k = keyOf(this.loc());
@@ -253,7 +290,7 @@ export default class LinkedChanges extends View {
     this.ctx = { key, cwd: loc.cwd, on: loc.on, watches: new Map(), doneAt: 0, gap: 2000, pollAt: 0, run: 0, cache: {} };
     this.groups = []; this.open = null; this.closed = false; this.error = null; this.note = null; this.limited = 0; this.output = null;
     if (loc.on) this.view = "diff";
-    this.closeEditor(); this.closeScope(); this.closeTab();
+    this.closeEditor(); this.closeScope(); this.closeTab(); this.closeDraft();
     this.menu = null; this.pending = null; this.reviewError = null; this.reviewRoot = null;
     this.setLines([]);
   }
@@ -299,6 +336,23 @@ export default class LinkedChanges extends View {
     this.gutterChars = Math.max(4, String(Math.max(0, ...this.rows.map(row => row.number ?? 0))).length);
   }
 
+  // Each review hunk's diff rows, from its first @@ (the Index/---/+++ header gives way to a path
+  // row), `hunkRows[finding][hunk]`. Past MAX_LINES rows in all, a hunk keeps only `raw` and shows
+  // as a plain Markdown fence: the rows are not virtualised.
+  setHunks(findings) {
+    let left = MAX_LINES;
+    this.hunkRows = findings.map((f) => f.hunks.map((h) => {
+      const raw = String(h.rawDiff ?? ""), lines = raw.replace(/\n$/, "").split("\n"), first = lines.findIndex((l) => l.startsWith("@@"));
+      const code = first < 0 ? lines : lines.slice(first);
+      if (code.length > left) { left = 0; return { path: h.filename, raw, rows: null }; }
+      left -= code.length;
+      const rows = diffRows(capLines(code));
+      return { path: h.filename, raw, rows, longest: Math.max(0, ...rows.map((r) => displayColumns(r.text))) };
+    }));
+    const numbers = this.hunkRows.flat().flatMap((h) => h.rows ?? []).map((r) => r.number ?? 0);
+    this.gutterChars = Math.max(4, String(Math.max(0, ...numbers)).length);
+  }
+
   pick(id, cx) {
     this.open = this.open === id ? null : id; this.setLines([]); this.note = null;
     this.closed = !this.open;
@@ -337,7 +391,13 @@ export default class LinkedChanges extends View {
     if (!root) { out.error = "No worktree"; return out; }
     try {
       const io = ioFor(null), c = await reviewContext(io, root, "all");
-      if (tab.reader) return live() ? { ...out, ...(await readCritique(io, c)) } : null;
+      if (tab.reader) {
+        if (!live()) return null;
+        /** @type {any} */
+        const r = { ...out, ...(await readCritique(io, c)) };
+        r.notebook = await this.readNotebook(io, tab, c);
+        return live() ? r : null;
+      }
       out.scope = scopeLine(c);
       const program = await this.program(io, tab.command, root);
       if (!live()) return null;
@@ -348,9 +408,156 @@ export default class LinkedChanges extends View {
     return live() ? out : null;
   }
 
+  // ---- Notes on Critique findings ----
+
+  // The worktree's notes file: where it is, and the notes in it. A read that fails (not absence)
+  // is an error, and no note can be added until it reads again.
+  async readNotebook(io, tab, c) {
+    const nb = { path: null, fallback: null, text: null, notes: [], error: null, repo: c.repo, branch: c.branch };
+    try {
+      Object.assign(nb, notesPath(tab.notes, c, { home: io.home, appHome: appHome(), space: spaces().find((s) => s.active)?.name ?? null }));
+      nb.text = await io.read(nb.path);
+      nb.notes = parseNotes(nb.text);
+    } catch (e) { nb.error = `Notes: ${e?.message ?? e}`; }
+    return nb;
+  }
+
+  // Opens the note box for a finding. The box keeps the anchor it opened with, so a refresh or a
+  // new review never moves the text to another finding.
+  openDraft(f, cx) {
+    const nb = this.output?.notebook;
+    if (this.draft || !nb?.path || nb.error) return;
+    const state = TextareaState.new({ placeholder: "Your note on this change", rows: 3 });
+    state.set_auto_grow(3, 10);
+    const title = /^#+\s*(.+)$/m.exec(f.markdown ?? "")?.[1].trim() ?? `Finding ${f.index + 1}`;
+    this.draft = { tab: this.tab, anchor: anchorOf(nb.repo, f), title, path: nb.path, repo: nb.repo, branch: nb.branch, state, error: null, saving: false };
+    state.on("change", (_e, cx) => cx.notify());
+    state.focus();
+    cx.notify();
+  }
+
+  closeDraft() { this.draft?.state.release(); this.draft = null; }
+
+  // Appends the note to the file. A file changed between the read and the write is read again and
+  // the note appended once more; a second refusal is reported, with the text kept.
+  saveDraft(cx) {
+    const d = this.draft;
+    if (!d || d.saving) return;
+    const body = d.state.value();
+    if (!body.trim()) { d.error = "Write the note first."; return cx.notify(); }
+    d.saving = true; d.error = null; cx.notify();
+    const meta = [noteTime(Date.now()), d.repo, d.branch || "detached HEAD", d.anchor.line ? `near line ${d.anchor.line}` : null].filter(Boolean).join(" · ");
+    cx.spawn(async (cx) => {
+      try {
+        let text;
+        for (let attempt = 0; ; attempt++) {
+          const before = await readTextFile(d.path);
+          if (before === null) await exec("mkdir", ["-p", "--", dirname(d.path)], { cwd: home() });
+          text = addNote(before, { title: d.title, anchor: d.anchor, body, meta });
+          try { await writeTextFile(d.path, text, before); break; }
+          catch (e) { if (attempt) throw e; }
+        }
+        if (this.draft !== d) return;
+        this.closeDraft();
+        const nb = this.output?.notebook;
+        if (nb?.path === d.path) { nb.text = text; nb.notes = parseNotes(text); }
+        this.note = `Note added to ${tilde(d.path, home())}`;
+      } catch (e) { d.error = `Not saved: ${e?.message ?? e}. Your text is still here.`; }
+      finally { d.saving = false; cx.notify(); }
+    });
+  }
+
+  // One note: its status when it no longer matches, then its text as plain rows (no Markdown, so a
+  // hand-written image link loads nothing).
+  noteView(n, i, t, quote) {
+    const status = noteStatus(n, this.output?.changed ?? null), mono = settings().font_family ?? "JetBrains Mono";
+    return v_flex().id(`note-${i}`).flex_none().gap(2).ml(4).pl(8).py(2).border_l(2).border_color(status === "current" ? t.accent : t.blocked)
+      .child(div().text_size(10).text_color(t.dim).truncate().child(`Note${n.meta ? ` · ${n.meta}` : ""}`))
+      .when(status !== "current", (e) => e.child(div().text_size(10).text_color(status === "unknown" ? t.ansi3 : t.blocked).child(NOTE_STATUS[status])))
+      .when(quote, (e) => e.children(n.anchor.files.map((f, k) => v_flex().id(`note-${i}-quote-${k}`).px(6).py(2).rounded(4).bg(t.raised).font_family(mono).text_size(10)
+        .child(div().text_color(t.dim).truncate().child(f.file))
+        .children(f.lines.slice(0, 12).map((l) => div().truncate().text_color(l[0] === "+" ? t.ansi2 : l[0] === "-" ? t.ansi1 : t.dim).child(l || " "))))))
+      .children((n.body || "(empty)").split("\n").map((l) => div().text_size(12).text_color(n.body ? t.foreground : t.dim).child(l || " ")));
+  }
+
+  // Where notes go, shown before the first one is added: a wrong folder is never created unseen.
+  notebookLine(nb, t) {
+    const hidden = nb.notes.filter((n) => !n.anchor.files.some((f) => f.repo === nb.repo)).length;
+    const text = nb.error ?? `Notes: ${tilde(nb.path, home())}${nb.text === null ? " (created with the first note)" : ` · ${plural(nb.notes.length, "note")} in the file`}`;
+    const more = [hidden ? `${plural(hidden, "note")} in the file ${hidden === 1 ? "is" : "are"} for other repositories or quote no change; not shown here.` : null, nb.fallback].filter(Boolean);
+    return v_flex().id("tab-notebook").px(12).py(2).text_size(11)
+      .tooltip(nb.error ?? [nb.path, ...more, "Set the file in this tab's form (Edit): Notes file."].join("\n"))
+      .child(div().truncate().text_color(nb.error ? t.ansi1 : t.dim).child(text))
+      .when(!nb.error && hidden > 0, (e) => e.child(div().text_color(t.dim).child(more[0])))
+      .when(!nb.error && Boolean(nb.fallback), (e) => e.child(div().text_color(t.blocked).child(nb.fallback)));
+  }
+
+  draftView(t) {
+    const d = this.draft;
+    return v_flex().flex_none().gap(4).ml(4).pl(8).py(4).border_l(2).border_color(t.accent)
+      .on_key_down((e, cx) => this.escape(e, cx, () => { if (!d.state.value().trim()) this.closeDraft(); }))
+      .child(div().text_size(10).text_color(t.dim).truncate().child(`New note · added to ${tilde(d.path, home())}`))
+      .child(div().px(6).py(4).rounded(6).border_1().border_color(t.border).child(Textarea.new(d.state).w_full().text_size(12).text_color(t.foreground)))
+      .when(Boolean(d.error), (e) => e.child(div().text_size(11).text_color(t.ansi1).child(d.error)))
+      .child(h_flex().gap(8).child(div().flex_1())
+        .child(this.button("note-cancel", "Cancel", t, (cx) => { if (!d.saving) { this.closeDraft(); cx.notify(); } }).tooltip("Drops this note's text"))
+        .child(this.button("note-save", d.saving ? "Saving…" : "Add note", t, (cx) => this.saveDraft(cx), true)));
+  }
+
+  // Under a finding: this repository's notes on it, the open box, or "+ Note".
+  notesView(f, t) {
+    const nb = this.output?.notebook;
+    if (!nb) return div();
+    const mine = this.notesFor(f.index), open = this.draft && this.draftAt() === f.index;
+    return v_flex().flex_none().gap(4).pb(6)
+      .children(mine.map(({ n, i }) => this.noteView(n, i, t, false)))
+      .when(Boolean(open), (e) => e.child(this.draftView(t)))
+      .when(!this.draft && !nb.error && Boolean(nb.path), (e) => e.child(h_flex().child(this.link(`note-add-${f.index}`, "+ Note", t, (cx) => this.openDraft(f, cx))
+        .tooltip(`Add a note on this finding to ${tilde(nb.path, home())}`))));
+  }
+
+  // The finding the open note box sits under: the first with its anchor, or -1 (shown under Other notes).
+  draftAt() {
+    const nb = this.output?.notebook;
+    return nb ? (this.output.findings ?? []).findIndex((f) => sameFiles(this.draft.anchor, anchorOf(nb.repo, f))) : -1;
+  }
+
+  // An open note box that is not on screen (another mode or tab is shown): say so, never drop it.
+  draftBar(t) {
+    const d = this.draft;
+    return h_flex().id("note-away").flex_none().px(12).py(6).gap(8).items_center().border_b(1).border_color(t.border).bg(t.raised)
+      .child(div().flex_1().min_w(0).text_size(11).text_color(t.blocked).truncate().child(`Unsaved note on ${d.title}`))
+      .child(this.button("note-show", "Show", t, (cx) => { if (this.tabs.some((x) => x.name === d.tab)) this.showTab(d.tab, cx); }).tooltip(`Back to the ${d.tab} tab`))
+      .child(this.button("note-discard", "Discard", t, (cx) => { if (!d.saving) { this.closeDraft(); cx.notify(); } }).tooltip("Drops this note's text"));
+  }
+
+  // Each note of the shown repository, by the first finding it belongs to (-1: none).
+  // Notes of other repositories, and notes whose quote was deleted, are only counted (notebookLine).
+  notesFor(index) {
+    const out = this.output, nb = out?.notebook;
+    if (!nb) return [];
+    const anchors = (out.findings ?? []).map((f) => anchorOf(nb.repo, f));
+    return nb.notes.map((n, i) => ({ n, i }))
+      .filter(({ n }) => n.anchor.files.some((x) => x.repo === nb.repo))
+      .filter(({ n }) => anchors.findIndex((a) => belongs(n, a)) === index);
+  }
+
+  // The shown repository's notes that no finding of this review holds: a newer review regrouped
+  // the changes, or the quote was edited. Never hidden.
+  otherNotesView(t) {
+    const nb = this.output?.notebook, rest = this.notesFor(-1);
+    if (!nb) return this.draft?.tab === this.tab ? this.draftView(t) : div();
+    const lost = this.draft && this.draftAt() < 0;
+    if (!rest.length && !lost) return div();
+    return v_flex().flex_none().gap(6).pt(10)
+      .child(div().text_size(10).font_semibold().text_color(t.dim).child("OTHER NOTES · NOT ON A FINDING OF THIS REVIEW"))
+      .children(rest.map(({ n, i }) => v_flex().gap(2).child(div().text_size(12).font_semibold().child(n.title || "Note")).child(this.noteView(n, i, t, true))))
+      .when(Boolean(lost), (e) => e.child(this.draftView(t)));
+  }
+
   showOutput(output) {
     this.output = output;
-    if (output.format === "markdown") return this.setLines([]);
+    if (output.format === "markdown") { this.setLines([]); this.hunkRows = null; if (output.findings) this.setHunks(output.findings); return; }
     const lines = output.text ? output.text.replace(/\n$/, "").split("\n") : [];
     this.setLines(capLines(lines), output.format === "text");
   }
@@ -369,7 +576,7 @@ export default class LinkedChanges extends View {
       const field = (placeholder) => InputState.new({ placeholder });
       const editor = { id: (this.editors = (this.editors ?? 0) + 1), text: stored.text, tabs: stored.tabs, index: tab ? stored.tabs.indexOf(tab) : -1, format: "diff", error: null, saving: false,
         showRun: false, preview: null, previewing: false, reader: null, refresh: "manual", deleting: false,
-        name: field("Tab name"), cmd: field("e.g. git diff -w {{merge_base}}"), runName: field("e.g. Run review"), runCmd: field("e.g. critique review {{merge_base}}") };
+        name: field("Tab name"), cmd: field("e.g. git diff -w {{merge_base}}"), notes: field(`Default: ${tilde(defaultNotes(), home())}`), runName: field("e.g. Run review"), runCmd: field("e.g. critique review {{merge_base}}") };
       if (tab) this.fillTab(editor, tab);
       this.tabEditor = editor; this.pending = null;
       cx.notify();
@@ -378,7 +585,7 @@ export default class LinkedChanges extends View {
 
   fillTab(editor, tab) {
     editor.name.set_value(tab.name); editor.cmd.set_value(tab.reader ? "" : joinArgs([tab.command, ...tab.args])); editor.format = tab.format;
-    editor.reader = tab.reader ?? null; editor.refresh = policyOf(tab);
+    editor.reader = tab.reader ?? null; editor.refresh = policyOf(tab); editor.notes.set_value(tab.notes ?? "");
     editor.runName.set_value(tab.run?.name ?? ""); editor.runCmd.set_value(tab.run ? joinArgs([tab.run.command, ...tab.run.args]) : "");
     editor.showRun = Boolean(tab.run); editor.preview = null;
   }
@@ -386,7 +593,7 @@ export default class LinkedChanges extends View {
   closeTab() {
     const editor = this.tabEditor;
     this.tabEditor = null;
-    for (const f of ["name", "cmd", "runName", "runCmd"]) editor?.[f].release();
+    for (const f of ["name", "cmd", "runName", "runCmd", "notes"]) editor?.[f].release();
   }
 
   // Saves the edited tab, or removes it, and shows the result.
@@ -452,7 +659,12 @@ export default class LinkedChanges extends View {
         .child(row("Tab name", input(editor.name)))
         .when(Boolean(editor.reader), (e) => e.child(h_flex().gap(8).child(label("Reads")).child(div().id("tab-reader").flex_1().text_size(11).text_color(t.foreground)
           .child("The newest saved Critique review of the worktree, with whether it still matches the diff. Runs no command and no AI."))
-          .child(this.link("tab-reader-drop", "Use a command", t, (cx) => { editor.reader = null; editor.format = "text"; editor.refresh = "manual"; cx.notify(); }))))
+          .child(this.link("tab-reader-drop", "Use a command", t, (cx) => { editor.reader = null; editor.format = "text"; editor.refresh = "manual"; editor.notes.set_value(""); cx.notify(); }))))
+        .when(Boolean(editor.reader), (e) => e.child(row("Notes file", input(editor.notes), "Where notes on findings are added: an absolute path or ~/…, ending in .md. Placeholders are filled per worktree; with {{ticket}} and no ticket ID, the default file is used."))
+          .child(h_flex().gap(8).items_center().child(div().w(70).flex_none())
+            .child(h_flex().flex_1().min_w(0).flex_wrap().gap(4).children(NOTE_PLACEHOLDERS.map((p) => chip(`tab-notes-ph-${p}-${editor.id}`, `{{${p}}}`, (cx) => {
+              editor.notes.set_value(editor.notes.value() + `{{${p}}}`); cx.notify();
+            }).tooltip(NOTE_TIPS[p]))))))
         .when(!editor.reader, (e) => e.child(row("Command", input(editor.cmd), "Split on spaces; quote an argument that holds spaces. Never run through a shell.")))
         .when(!editor.reader, (e) => e.child(h_flex().gap(8).items_center().child(div().w(70).flex_none())
           .child(h_flex().flex_1().min_w(0).flex_wrap().gap(4).children(PLACEHOLDERS.map((p) => chip(`tab-ph-${p}-${editor.id}`, `{{${p}}}`, (cx) => {
@@ -967,7 +1179,7 @@ export default class LinkedChanges extends View {
       .child(div().flex_1().min_w(0).text_size(11).text_color(t.blocked).truncate()
         .child(`New context: ${cwd ? tilde(cwd, home()) : "no folder"}${on ? ` on ${on}` : ""}`))
       .child(this.button("next-switch", "Switch", t, (cx) => {
-        this.closeEditor(); this.closeScope(); this.closeTab(); this.pending = null;
+        this.closeEditor(); this.closeScope(); this.closeTab(); this.closeDraft(); this.pending = null;
         this.refresh(cx);
       }).tooltip("Close the open form without saving and follow the focused terminal"));
   }
@@ -981,6 +1193,24 @@ export default class LinkedChanges extends View {
     return h_flex().w_full().h(height).flex_none().gap(10).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
       .child(div().w(this.gutter(size)).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
       .child(div().flex_1().min_w(0).truncate().child(text));
+  }
+
+  // A review finding: its Markdown, then each hunk it is about as a coloured diff.
+  findingView(f, i, t, size) {
+    return v_flex().gap(8)
+      .when(Boolean(f.markdown.trim()), (e) => e.child(TextView.markdown(`tab-f${i}`, f.markdown).selectable(true)))
+      .children((this.hunkRows?.[i] ?? []).map((h, j) => this.hunkView(h, `tab-f${i}-h${j}`, t, size)));
+  }
+
+  // One hunk: a path row, then its rows in the terminal font, scrolling sideways on its own.
+  hunkView(h, id, t, size) {
+    if (!h.rows) return TextView.markdown(id, "```diff\n" + h.raw + "\n```").selectable(true);
+    return v_flex().id(id).flex_none().rounded(6).border_1().border_color(t.border).overflow_hidden()
+      .font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
+      .when(Boolean(h.path), (e) => e.child(div().id(`${id}-path`).px(12).h(rowHeight(size)).flex_none().flex().items_center().border_b(1).border_color(t.border)
+        .text_color(t.dim).tooltip(h.path).child(div().min_w(0).truncate().child(h.path))))
+      .child(div().id(`${id}-x`).w_full().overflow_x_scroll()
+        .child(v_flex().w_full().min_w(h.longest * charWidth(size) + this.gutter(size) + 20).children(h.rows.map((row) => this.diffRow(row, t, size)))));
   }
 
   button(id, label, t, onClick, primary = false) {
@@ -1075,11 +1305,15 @@ export default class LinkedChanges extends View {
         .when(Boolean(status), (e) => e.child(line("tab-status", status.text, statusColor)))
         .when(Boolean(out?.error), (e) => e.child(line("tab-error", out.error, t.ansi1)))
         .children((out?.notes ?? []).map((n, i) => line(`tab-note-${i}`, n, t.dim)))
+        .when(Boolean(out?.notebook), (e) => e.child(this.notebookLine(out.notebook, t)))
         .when(!out && !loading, (e) => e.child(line("tab-idle", policy === "manual" ? "Not run yet: press Refresh to run the command." : "Not run yet.", t.dim)))
         .when(Boolean(out) && !out.text && !out.error, (e) => e.child(line("tab-empty", "No output", t.dim))))
       .when(out?.format === "markdown", (e) => e.child(div().flex_1().min_h(0).relative()
-        .child(v_flex().id("tab-markdown").absolute().inset_0().overflow_y_scroll().px(12).py(8)
-          .child(TextView.markdown("tab-md", out.text).selectable(true)))
+        .child(v_flex().id("tab-markdown").absolute().inset_0().overflow_y_scroll().px(12).py(8).gap(12)
+          .when(!out.findings, (e) => e.child(TextView.markdown("tab-md", out.text).selectable(true)).child(this.otherNotesView(t)))
+          .when(Boolean(out.findings), (e) => e.child(TextView.markdown("tab-md", `# ${out.title}`).selectable(true))
+            .children(out.findings.map((f, i) => v_flex().gap(6).child(this.findingView(f, i, t, size)).child(this.notesView(f, t))))
+            .child(this.otherNotesView(t))))
         .child(Scrollbar.vertical("tab-markdown").absolute().inset_0())))
       .when(out?.format !== "markdown", (e) => e.child(this.diffArea(t, size)));
   }
@@ -1114,6 +1348,7 @@ export default class LinkedChanges extends View {
           .child(this.button("scope-edit", icon("layers"), t, (cx) => this.editScope(cx)).flex_none().tooltip("Repositories: which repositories worktree discovery looks at"))
           .child(this.button("links-edit", icon("git-branch"), t, (cx) => this.editLinks(cx)).flex_none().tooltip("Edit links: which worktrees this panel shows"))))
       .when(Boolean(this.next), (el) => el.child(this.nextView(t)))
+      .when(Boolean(this.draft) && main && !(this.view === "tab" && this.tab === this.draft?.tab), (el) => el.child(this.draftBar(t)))
       .when(Boolean(tabEditor), (el) => el.child(this.tabEditorView(t)))
       .when(Boolean(scopeEditor), (el) => el.child(this.scopeView(t)))
       .when(Boolean(linksEditor), (el) => el.child(this.linksView(t)))
