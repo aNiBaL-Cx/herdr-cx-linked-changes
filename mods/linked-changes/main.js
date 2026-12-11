@@ -516,7 +516,6 @@ export default class LinkedChanges extends View {
         .tooltip(`Add a note on this finding to ${tilde(nb.path, home())}`))));
   }
 
-  // Each note of the shown repository, by the first finding it belongs to (-1: none).
   // The finding the open note box sits under: the first with its anchor, or -1 (shown under Other notes).
   draftAt() {
     const nb = this.output?.notebook;
@@ -532,6 +531,7 @@ export default class LinkedChanges extends View {
       .child(this.button("note-discard", "Discard", t, (cx) => { if (!d.saving) { this.closeDraft(); cx.notify(); } }).tooltip("Drops this note's text"));
   }
 
+  // Each note of the shown repository, by the first finding it belongs to (-1: none).
   // Notes of other repositories, and notes whose quote was deleted, are only counted (notebookLine).
   notesFor(index) {
     const out = this.output, nb = out?.notebook;
@@ -546,7 +546,7 @@ export default class LinkedChanges extends View {
   // the changes, or the quote was edited. Never hidden.
   otherNotesView(t) {
     const nb = this.output?.notebook, rest = this.notesFor(-1);
-    if (!nb) return div();
+    if (!nb) return this.draft?.tab === this.tab ? this.draftView(t) : div();
     const lost = this.draft && this.draftAt() < 0;
     if (!rest.length && !lost) return div();
     return v_flex().flex_none().gap(6).pt(10)
