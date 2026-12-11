@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup, TextView } from "gpui-base";
-import { checking, spaces, panes, focused, exec, run, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
+import { checking, spaces, panes, focused, exec, run, nextCommand, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
 import { locate } from "./context.js";
 import { readCritique, stamp } from "./critique.js";
 import { info, collect, scan, fileDiff, readConfig, gitDirOf, save, resolve, tilde, basename, dirname, repositories, readScopes, scopeOf, saveScope, MODES, READ, CONFIG_FILE, readTabs, saveTabs, checkTab, readActions, policyOf, FORMATS, REFRESH, PLACEHOLDERS, splitArgs, joinArgs, expand, reviewContext, scopeLine, diffCommand, hasCommand } from "./git.js";
@@ -136,6 +136,25 @@ export default class LinkedChanges extends View {
     if (checking()) return;
     this.refresh(cx);
     cx.timer.every(500, cx => this.tick(cx));
+    // `herdr-app do linked-changes.next-tab`, the palette or a key bound in keys.json.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const name = await nextCommand();
+        try { this.command(name, cx); } catch (e) { this.note = `${name}: ${e?.message ?? e}`; }
+        cx.notify();
+      }
+    });
+  }
+
+  // "next-tab" / "previous-tab": the mode or diff tab beside the shown one, wrapping around.
+  // Ignored while a form is open or a review waits to run.
+  command(name, cx) {
+    const step = { "next-tab": 1, "previous-tab": -1 }[name];
+    if (!step || this.busy()) return;
+    const items = [...MODES.map((m) => ["diff", m]), ...(this.ctx?.on ? [] : this.tabs.map((x) => ["tab", x.name]))];
+    const at = items.findIndex(([view, key]) => view === this.view && key === (view === "tab" ? this.tab : this.mode));
+    const [view, key] = items[(at + step + items.length) % items.length];
+    if (view === "tab") this.showTab(key, cx); else this.setMode(key, cx);
   }
 
   // Cheap reads only, so render can call it to keep `last` current.

@@ -108,6 +108,7 @@ Each mode shows the **net** difference between two states, not a history. A chan
 - Tabs are saved in `~/.config/herdr-app/data/linked-changes/diff-tabs.json` and shared by every panel. A file that is not valid is reported and never overwritten.
 - Only programs that print text and exit work. Interactive programs, pagers and ANSI colours do not.
 - Diff tabs are hidden on a remote machine.
+- **Switch tabs without the mouse**: the commands `linked-changes.next-tab` and `linked-changes.previous-tab` show the mode or diff tab beside the shown one, wrapping around. Run them from the command palette ("Linked Changes: next tab"), bind them to keys in `keys.json` (`"ctrl-alt-]": "linked-changes.next-tab"`), or from a script with `herdr-app do linked-changes.next-tab`. Every shown panel follows. They do nothing while a form is open or a review waits to run. Passing over a tab that refreshes on open runs its command, as a click would.
 
 | Template | Command | Output |
 |---|---|---|

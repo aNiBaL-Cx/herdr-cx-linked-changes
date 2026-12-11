@@ -790,3 +790,22 @@ test("an invalid diff-tabs.json is reported and adds no tabs", async () => {
   assert.equal(view.tabs.length, 0);
   assert.match(view.tabsError, /"format" must be one of diff, text, markdown/);
 });
+
+test("next-tab and previous-tab cycle the modes and diff tabs, wrap around, and wait for an open form", async () => {
+  const { app } = workspace();
+  const view = await mountIn(app, app);
+  await newTab(view, (e) => setTab(e, "One", "/bin/echo", "1", "text"));
+  await click(view, "mode-all");
+  const shown = () => view.view === "tab" ? view.tab : view.mode;
+  const send = async (name) => { H.command(name); await tick(); };
+  await send("next-tab"); assert.equal(shown(), "committed");
+  await send("next-tab"); await send("next-tab"); assert.equal(shown(), "One");
+  await send("next-tab"); assert.equal(shown(), "all", "wraps to All");
+  await send("previous-tab"); assert.equal(shown(), "One", "wraps back to the last tab");
+  await send("unknown"); assert.equal(shown(), "One");
+  await click(view, "tab-new");
+  await until(() => view.tabEditor, "tab editor");
+  await send("previous-tab"); assert.equal(shown(), "One", "ignored while a form is open");
+  pressEscape(view);
+  await until(() => !view.ctx.loading, "settled");
+});
