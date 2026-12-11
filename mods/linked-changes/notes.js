@@ -21,7 +21,7 @@
 
 export const NOTE_PLACEHOLDERS = ["ticket", "branch", "repo"];
 const MARKER = /^<!-- lc-note\b.*-->\s*$/;
-const UPPER = /\b([A-Z][A-Z0-9]+-\d+)\b/, ANY = /\b([A-Za-z][A-Za-z0-9]+-\d+)\b/;
+const UPPER = /(?<![A-Za-z0-9])([A-Z][A-Z0-9]+-\d+)(?![A-Za-z0-9])/, ANY = /(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]+-\d+)(?![A-Za-z0-9])/;
 
 // A ticket ID: upper case in the branch, then upper case in the space name, then any case in the
 // branch (`user/abc-123-title`). Upper-cased. Null when there is none.
@@ -60,10 +60,10 @@ export function notesPath(pattern, c, { home, appHome, space }) {
 }
 
 // What a finding is about: per file, the hunk lines in its range (Critique's `lineRange`
-// "[from, to]", 1-based and inclusive, into the hunk's `lines`; absent means every line of every
+// [from, to], 1-based and inclusive, into the hunk's `lines`; absent means every line of every
 // hunk), and the new-side line number of the first one.
 export function anchorOf(repo, finding) {
-  const m = /^\[\s*(\d+)\s*,\s*(\d+)\s*\]$/.exec(String(finding.lineRange ?? ""));
+  const r = finding.lineRange, m = Array.isArray(r) && r.length === 2 && r.every(Number.isInteger) ? [null, ...r] : null;
   const files = [];
   let line = null;
   for (const h of finding.hunks ?? []) {
@@ -102,10 +102,10 @@ export function belongs(note, anchor) {
 //   current: in every file, the anchored +/- lines are still changed, in order;
 //   gone: none of its files differ any more;
 //   changed: anything else;
-//   unknown: the diff could not be read, or the note has no anchor.
+//   unknown: the diff could not be read, or the quote has no + or - line.
 export function noteStatus(note, changed) {
   const files = note.anchor.files;
-  if (!changed || !files.length) return "unknown";
+  if (!changed || !files.some((f) => f.lines.some(isChange))) return "unknown";
   if (files.every((f) => !changed.has(f.file))) return "gone";
   return files.every((f) => changed.has(f.file) && within(f.lines.filter(isChange), changed.get(f.file))) ? "current" : "changed";
 }
@@ -158,6 +158,6 @@ const PREAMBLE = "# Review notes\n\nNotes on Critique review findings, added fro
 
 // The file's text with a note added at the end; what was there stays byte for byte.
 export function addNote(text, note) {
-  const base = text ?? PREAMBLE;
+  const base = text?.trim() ? text : PREAMBLE;
   return base + (base.endsWith("\n\n") ? "" : base.endsWith("\n") ? "\n" : "\n\n") + noteSection(note);
 }

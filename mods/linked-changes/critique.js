@@ -165,6 +165,8 @@ export async function readCritique(io, c) {
   const diff = await io.exec("git", [...READ, "diff", "--no-color", "--no-ext-diff", "--no-prefix", "-M", c.merge_base], c.worktree);
   try {
     if (diff.code !== 0) throw new Error(`git diff failed: ${diff.stderr.trim()}`);
+    // The changed lines per file now, for notes on findings (notes.js noteStatus).
+    out.changed = changedLines(diff.stdout);
     out.status = freshness(review.hunks, diff.stdout);
   } catch (e) { out.status = { state: "unknown", text: `Review freshness unknown: ${e?.message ?? e}` }; }
   const untracked = await io.exec("git", [...READ, "ls-files", "--others", "--exclude-standard"], c.worktree);

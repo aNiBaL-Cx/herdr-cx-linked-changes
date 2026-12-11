@@ -1,6 +1,7 @@
 // Unit tests for notes on Critique findings (mods/linked-changes/notes.js). Run: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { findings } from "../mods/linked-changes/critique.js";
 import { ticketOf, notesPath, checkNotesPattern, anchorOf, belongs, noteStatus, parseNotes, addNote } from "../mods/linked-changes/notes.js";
 
 const where = { home: "/h", appHome: "/h/.config/herdr-app", space: null };
@@ -18,6 +19,8 @@ test("ticket: upper case in the branch, then the space name, then any case in th
   assert.equal(ticketOf("feat/discount-codes", "demo"), null);
   // A known false positive, listed under limitations.
   assert.equal(ticketOf("fix/utf-8-names", null), "UTF-8");
+  assert.equal(ticketOf("feat/ABC-123_fix", null), "ABC-123");
+  assert.equal(ticketOf("feat_abc-123-x", null), "ABC-123");
 });
 
 test("notes path: default under Herdr's data folder, branch slashes made dashes", () => {
@@ -44,36 +47,42 @@ test("notes pattern: rejects relative, non-Markdown, .., and unknown placeholder
   assert.throws(() => notesPath("~/{{branch}}.md", { ...c, branch: ".." }, where), /cannot be part of a path/);
 });
 
+test("anchor: a string lineRange is ignored (Critique writes an array)", () => {
+  assert.deepEqual(anchorOf("r", { lineRange: "[2, 3]", hunks: [hunk] }).files[0].lines, hunk.lines);
+});
+
 test("anchor: lineRange is 1-based, inclusive, into the hunk's lines; none means the whole hunk", () => {
-  assert.deepEqual(anchor("[2, 3]"), { files: [{ repo: "shop-web", file: "src/a.ts", lines: ["-old", "+new"] }], line: 11 });
-  assert.equal(anchor("[4, 6]").line, 12);
+  assert.deepEqual(anchor([2, 3]), { files: [{ repo: "shop-web", file: "src/a.ts", lines: ["-old", "+new"] }], line: 11 });
+  assert.equal(anchor([4, 6]).line, 12);
   assert.deepEqual(anchorOf("r", { hunks: [hunk, { filename: "src/a.ts", lines: ["+tail"] }] }).files[0].lines, [...hunk.lines, "+tail"]);
 });
 
 test("belongs: same repo and file, lines in order; a trimmed quote still belongs", () => {
-  const full = anchor("[1, 4]");
+  const full = anchor([1, 4]);
   const [n] = parseNotes(addNote(null, note(full)));
   assert.ok(belongs(n, full));
-  assert.ok(!belongs(n, anchor("[4, 7]")), "another finding of the same hunk");
-  assert.ok(!belongs(n, anchor("[1, 4]", "shop-api")), "another repo with the same path");
+  assert.ok(!belongs(n, anchor([4, 7])), "another finding of the same hunk");
+  assert.ok(!belongs(n, anchor([1, 4], "shop-api")), "another repo with the same path");
   const trimmed = { anchor: { files: [{ repo: "shop-web", file: "src/a.ts", lines: ["+new  "] }] } };
   assert.ok(belongs(trimmed, full), "one line, trailing spaces stripped by an editor");
   assert.ok(!belongs({ anchor: { files: [] } }, full), "a note without an anchor belongs nowhere");
 });
 
 test("status: ordered, so a common line alone does not keep a note current", () => {
-  const n = { anchor: anchor("[2, 5]") }; // -old +new ctx2 +  }
+  const n = { anchor: anchor([2, 5]) }; // -old +new ctx2 +  }
   assert.equal(noteStatus(n, new Map([["src/a.ts", ["+other", "-old", "+new", "+  }"]]])), "current", "moved");
   assert.equal(noteStatus(n, new Map([["src/a.ts", ["+  }", "-old", "+newer"]]])), "changed");
   assert.equal(noteStatus(n, new Map([["src/a.ts", ["+  }", "+new", "-old"]]])), "changed", "out of order");
   assert.equal(noteStatus(n, new Map([["src/b.ts", ["+x"]]])), "gone");
   assert.equal(noteStatus(n, null), "unknown", "the diff could not be read");
+  const context = { anchor: { files: [{ repo: "shop-web", file: "src/a.ts", lines: [" ctx"] }] } };
+  assert.equal(noteStatus(context, new Map([["src/a.ts", ["+x"]]])), "unknown", "a quote trimmed to context lines");
 });
 
 test("round trip: notes parse back with title, meta, anchor and body; a ## heading in a body stays in it", () => {
-  const a = anchor("[2, 3]");
+  const a = anchor([2, 3]);
   let text = addNote(null, note(a, "Check the **caller**.\n\n## my sub-heading\n\nmore", "1. Rename old"));
-  text = addNote(text, note(anchor("[4, 6]"), "second", "Two"));
+  text = addNote(text, note(anchor([4, 6]), "second", "Two"));
   const [one, two] = parseNotes(text);
   assert.equal(one.title, "1. Rename old"); assert.equal(one.meta, "2026-12-11 10:00 · shop-web · main");
   assert.deepEqual(one.anchor.files, a.files);
@@ -83,12 +92,13 @@ test("round trip: notes parse back with title, meta, anchor and body; a ## headi
 });
 
 test("add keeps everything already in the file byte for byte", () => {
-  for (const before of ["# Mine\n\nintro, no newline at end", "# Mine\n", "x\n\n", ""]) {
-    const after = addNote(before, note(anchor("[2, 3]")));
+  assert.match(addNote("", note(anchor([2, 3]))), /^# Review notes\n/, "an empty file gets the preamble");
+  for (const before of ["# Mine\n\nintro, no newline at end", "# Mine\n", "x\n\n"]) {
+    const after = addNote(before, note(anchor([2, 3])));
     assert.ok(after.startsWith(before)); assert.equal(parseNotes(after).length, 1);
   }
-  const hand = addNote(null, note(anchor("[2, 3]"))) + "\nwritten after the note in Obsidian\n";
-  assert.ok(addNote(hand, note(anchor("[2, 3]"))).startsWith(hand));
+  const hand = addNote(null, note(anchor([2, 3]))) + "\nwritten after the note in Obsidian\n";
+  assert.ok(addNote(hand, note(anchor([2, 3]))).startsWith(hand));
   assert.equal(parseNotes(hand)[0].body, "b\n\nwritten after the note in Obsidian");
 });
 
@@ -101,8 +111,8 @@ test("odd paths and fences in the quoted lines survive the round trip", () => {
 });
 
 test("two repos in one file: each note keeps its repo", () => {
-  let text = addNote(null, note(anchor("[2, 3]", "shop-web")));
-  text = addNote(text, note(anchor("[2, 3]", "shop-api")));
+  let text = addNote(null, note(anchor([2, 3], "shop-web")));
+  text = addNote(text, note(anchor([2, 3], "shop-api")));
   assert.deepEqual(parseNotes(text).map((n) => n.anchor.files[0].repo), ["shop-web", "shop-api"]);
 });
 
@@ -110,4 +120,14 @@ test("a marker whose anchor was deleted by hand parses with no files", () => {
   const [n] = parseNotes("# N\n\n<!-- lc-note -->\n## Loose\n\njust text\n");
   assert.equal(n.title, "Loose"); assert.deepEqual(n.anchor.files, []); assert.equal(n.body, "just text");
   assert.equal(noteStatus(n, new Map()), "unknown");
+});
+
+test("seam: findings(review) of a review shaped like the demo gives each finding its own anchor", () => {
+  const review = { title: "t", hunks: [hunk, { id: 2, filename: "src/b.ts", lines: ["+b"] }],
+    reviewYaml: { hunks: [{ hunkId: "1", lineRange: [1, 3], markdownDescription: "## one" }, { hunkId: "1", lineRange: [4, 6], markdownDescription: "## two" },
+      { hunkId: "2", lineRange: null, markdownDescription: "## three" }] } };
+  const anchors = findings(review).map((f) => anchorOf("r", f));
+  assert.deepEqual(anchors.map((a) => a.files[0].lines), [[" ctx", "-old", "+new"], [" ctx2", "+  }", "+more"], ["+b"]]);
+  const [n] = parseNotes(addNote(null, note(anchors[1])));
+  assert.deepEqual(anchors.map((a) => belongs(n, a)), [false, true, false]);
 });
