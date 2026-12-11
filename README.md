@@ -168,7 +168,7 @@ For example `~/Notes/Tickets/{{ticket}}/review-notes.md`. Linked worktrees of on
 Trim is right, but an empty code still calls onApply. Guard it.
 ````
 
-The copied lines, not a line number, tie a note to the change. A note shows under every finding whose lines contain its lines in order, so you can trim the `diff` block down to the one line you mean, and the note still finds its finding. Trailing spaces are ignored. A note no finding of the shown review holds (a newer review grouped the changes differently, say) is listed under **Other notes**, with its lines; it is never hidden.
+The copied lines, not a line number, tie a note to the change. A note shows under the first finding whose lines contain its lines in order, so you can trim the `diff` block down to the one line you mean, and the note still finds its finding. Trailing spaces are ignored. A note no finding of the shown review holds (a newer review grouped the changes differently, say) is listed under **Other notes**, with its lines; it is never hidden. With no completed review, every note of the repository is listed there.
 
 **When the code changes.** A note compares its `+` and `-` lines with `git diff <merge base>` now. A change that only moved is still current. Otherwise the note says one of:
 
@@ -176,7 +176,7 @@ The copied lines, not a line number, tie a note to the change. A note shows unde
 - **The file no longer differs from the base**: the change is gone, or was merged into the base.
 - **Cannot tell**: `git diff` failed, or the quote has no `+` or `-` line left.
 
-**Editing.** The panel only appends: it never rewrites what is in the file. Edit, reorder or delete notes in the file itself (in Obsidian, say); text you add after a note belongs to it, and anything before the first `lc-note` line is left alone. A write that finds the file changed since it was read reads it again and appends once more; a second refusal is reported, and your text stays in the box. A file that cannot be read (over 1 MiB, say) is reported, and **+ Note** is hidden until it reads again. Escape closes an empty box only. While a box is open, a new context waits behind **Switch**, as it does for the forms.
+**Editing.** The panel only appends: it never rewrites what is in the file. Edit, reorder or delete notes in the file itself (in Obsidian, say); text you add after a note belongs to it, and anything before the first `lc-note` line is left alone. A write that finds the file changed since it was read reads it again and appends once more; a second refusal is reported, and your text stays in the box. A file that cannot be read (over 1 MiB, say) is reported, and **+ Note** is hidden until it reads again. Escape closes an empty box only. While a box is open, a new context waits behind **Switch**, as it does for the forms. Switching to another mode or tab keeps the box: a bar says "Unsaved note on …", with **Show** and **Discard**.
 
 **Privacy.** Notes are never sent anywhere. The notes file holds copies of your source lines, so it travels wherever the folder you chose syncs. Note text shows as plain text in the panel: a link or image in it loads nothing.
 
@@ -319,7 +319,7 @@ The panel watches each shown worktree's folder and refreshes after changes, at m
 - Review works on one worktree at a time; there is no review of all linked worktrees together yet. Use Copy diff for that.
 - Review is hidden on a remote machine.
 - On a remote machine the panel polls instead of watching folders, and Edit links is hidden.
-- Notes: `{{ticket}}` can take a word that only looks like a ticket ID (`fix/utf-8-names` gives `UTF-8`, `release-2024` gives `RELEASE-2024`). A ticket taken from the space name follows the space: rename it and new notes go to another file. A pattern cannot match a folder by prefix (`ABC-123 Some title/`). A renamed file reads as "no longer differs". Notes attach to whole findings; for one line, trim the quoted lines in the file. Edit and delete only in the file.
+- Notes: `{{ticket}}` can take a word that only looks like a ticket ID (`fix/utf-8-names` gives `UTF-8`, `release-2024` gives `RELEASE-2024`). A ticket taken from the space name follows the space: rename it and new notes go to another file. A pattern cannot match a folder by prefix (`ABC-123 Some title/`). A renamed file reads as "no longer differs". Notes attach to whole findings; for one line, trim the quoted lines in the file. Edit and delete only in the file. A refresh that read the file just before a note was added can hide that note until the next refresh.
 - Herdr never updates a cloned layout. When Herdr changes `main`, clone it again and point the Changes panel at `linked-changes`.
 
 ## Uninstall

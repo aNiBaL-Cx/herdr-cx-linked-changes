@@ -430,7 +430,7 @@ export default class LinkedChanges extends View {
     const state = TextareaState.new({ placeholder: "Your note on this change", rows: 3 });
     state.set_auto_grow(3, 10);
     const title = /^#+\s*(.+)$/m.exec(f.markdown ?? "")?.[1].trim() ?? `Finding ${f.index + 1}`;
-    this.draft = { anchor: anchorOf(nb.repo, f), title, path: nb.path, repo: nb.repo, branch: nb.branch, state, error: null, saving: false };
+    this.draft = { tab: this.tab, anchor: anchorOf(nb.repo, f), title, path: nb.path, repo: nb.repo, branch: nb.branch, state, error: null, saving: false };
     state.on("change", (_e, cx) => cx.notify());
     state.focus();
     cx.notify();
@@ -483,9 +483,13 @@ export default class LinkedChanges extends View {
   // Where notes go, shown before the first one is added: a wrong folder is never created unseen.
   notebookLine(nb, t) {
     const hidden = nb.notes.filter((n) => !n.anchor.files.some((f) => f.repo === nb.repo)).length;
-    const text = nb.error ?? `Notes: ${tilde(nb.path, home())}${nb.text === null ? " (created with the first note)" : ` · ${plural(nb.notes.length, "note")} in the file`}${hidden ? `, ${hidden} for other repositories or with no quoted change, not shown` : ""}${nb.fallback ? ` · ${nb.fallback}` : ""}`;
-    return div().id("tab-notebook").px(12).py(2).text_size(11).truncate().text_color(nb.error ? t.ansi1 : nb.fallback ? t.blocked : t.dim).child(text)
-      .tooltip(nb.error ?? `${nb.path}\nSet the file in this tab's form (Edit): Notes file.`);
+    const text = nb.error ?? `Notes: ${tilde(nb.path, home())}${nb.text === null ? " (created with the first note)" : ` · ${plural(nb.notes.length, "note")} in the file`}`;
+    const more = [hidden ? `${plural(hidden, "note")} in the file ${hidden === 1 ? "is" : "are"} for other repositories or quote no change; not shown here.` : null, nb.fallback].filter(Boolean);
+    return v_flex().id("tab-notebook").px(12).py(2).text_size(11)
+      .tooltip(nb.error ?? [nb.path, ...more, "Set the file in this tab's form (Edit): Notes file."].join("\n"))
+      .child(div().truncate().text_color(nb.error ? t.ansi1 : t.dim).child(text))
+      .when(!nb.error && hidden > 0, (e) => e.child(div().text_color(t.dim).child(more[0])))
+      .when(!nb.error && Boolean(nb.fallback), (e) => e.child(div().text_color(t.blocked).child(nb.fallback)));
   }
 
   draftView(t) {
@@ -496,7 +500,7 @@ export default class LinkedChanges extends View {
       .child(div().px(6).py(4).rounded(6).border_1().border_color(t.border).child(Textarea.new(d.state).w_full().text_size(12).text_color(t.foreground)))
       .when(Boolean(d.error), (e) => e.child(div().text_size(11).text_color(t.ansi1).child(d.error)))
       .child(h_flex().gap(8).child(div().flex_1())
-        .child(this.button("note-cancel", "Cancel", t, (cx) => { this.closeDraft(); cx.notify(); }).tooltip("Drops this note's text"))
+        .child(this.button("note-cancel", "Cancel", t, (cx) => { if (!d.saving) { this.closeDraft(); cx.notify(); } }).tooltip("Drops this note's text"))
         .child(this.button("note-save", d.saving ? "Saving…" : "Add note", t, (cx) => this.saveDraft(cx), true)));
   }
 
@@ -504,8 +508,7 @@ export default class LinkedChanges extends View {
   notesView(f, t) {
     const nb = this.output?.notebook;
     if (!nb) return div();
-    const anchor = anchorOf(nb.repo, f), mine = this.notesFor(f.index);
-    const open = this.draft && sameFiles(this.draft.anchor, anchor);
+    const mine = this.notesFor(f.index), open = this.draft && this.draftAt() === f.index;
     return v_flex().flex_none().gap(4).pb(6)
       .children(mine.map(({ n, i }) => this.noteView(n, i, t, false)))
       .when(Boolean(open), (e) => e.child(this.draftView(t)))
@@ -514,6 +517,21 @@ export default class LinkedChanges extends View {
   }
 
   // Each note of the shown repository, by the first finding it belongs to (-1: none).
+  // The finding the open note box sits under: the first with its anchor, or -1 (shown under Other notes).
+  draftAt() {
+    const nb = this.output?.notebook;
+    return nb ? (this.output.findings ?? []).findIndex((f) => sameFiles(this.draft.anchor, anchorOf(nb.repo, f))) : -1;
+  }
+
+  // An open note box that is not on screen (another mode or tab is shown): say so, never drop it.
+  draftBar(t) {
+    const d = this.draft;
+    return h_flex().id("note-away").flex_none().px(12).py(6).gap(8).items_center().border_b(1).border_color(t.border).bg(t.raised)
+      .child(div().flex_1().min_w(0).text_size(11).text_color(t.blocked).truncate().child(`Unsaved note on ${d.title}`))
+      .child(this.button("note-show", "Show", t, (cx) => { if (this.tabs.some((x) => x.name === d.tab)) this.showTab(d.tab, cx); }).tooltip(`Back to the ${d.tab} tab`))
+      .child(this.button("note-discard", "Discard", t, (cx) => { if (!d.saving) { this.closeDraft(); cx.notify(); } }).tooltip("Drops this note's text"));
+  }
+
   // Notes of other repositories, and notes whose quote was deleted, are only counted (notebookLine).
   notesFor(index) {
     const out = this.output, nb = out?.notebook;
@@ -529,7 +547,7 @@ export default class LinkedChanges extends View {
   otherNotesView(t) {
     const nb = this.output?.notebook, rest = this.notesFor(-1);
     if (!nb) return div();
-    const lost = this.draft && !(this.output.findings ?? []).some((f) => sameFiles(this.draft.anchor, anchorOf(nb.repo, f)));
+    const lost = this.draft && this.draftAt() < 0;
     if (!rest.length && !lost) return div();
     return v_flex().flex_none().gap(6).pt(10)
       .child(div().text_size(10).font_semibold().text_color(t.dim).child("OTHER NOTES · NOT ON A FINDING OF THIS REVIEW"))
@@ -1292,7 +1310,7 @@ export default class LinkedChanges extends View {
         .when(Boolean(out) && !out.text && !out.error, (e) => e.child(line("tab-empty", "No output", t.dim))))
       .when(out?.format === "markdown", (e) => e.child(div().flex_1().min_h(0).relative()
         .child(v_flex().id("tab-markdown").absolute().inset_0().overflow_y_scroll().px(12).py(8).gap(12)
-          .when(!out.findings, (e) => e.child(TextView.markdown("tab-md", out.text).selectable(true)))
+          .when(!out.findings, (e) => e.child(TextView.markdown("tab-md", out.text).selectable(true)).child(this.otherNotesView(t)))
           .when(Boolean(out.findings), (e) => e.child(TextView.markdown("tab-md", `# ${out.title}`).selectable(true))
             .children(out.findings.map((f, i) => v_flex().gap(6).child(this.findingView(f, i, t, size)).child(this.notesView(f, t))))
             .child(this.otherNotesView(t))))
@@ -1330,6 +1348,7 @@ export default class LinkedChanges extends View {
           .child(this.button("scope-edit", icon("layers"), t, (cx) => this.editScope(cx)).flex_none().tooltip("Repositories: which repositories worktree discovery looks at"))
           .child(this.button("links-edit", icon("git-branch"), t, (cx) => this.editLinks(cx)).flex_none().tooltip("Edit links: which worktrees this panel shows"))))
       .when(Boolean(this.next), (el) => el.child(this.nextView(t)))
+      .when(Boolean(this.draft) && main && !(this.view === "tab" && this.tab === this.draft?.tab), (el) => el.child(this.draftBar(t)))
       .when(Boolean(tabEditor), (el) => el.child(this.tabEditorView(t)))
       .when(Boolean(scopeEditor), (el) => el.child(this.scopeView(t)))
       .when(Boolean(linksEditor), (el) => el.child(this.linksView(t)))

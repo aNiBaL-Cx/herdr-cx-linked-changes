@@ -6,7 +6,7 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { H } from "herdr";
@@ -940,4 +940,46 @@ test("notes: {{ticket}} without a ticket uses the default file and says so; Use 
   assert.match(view.tabEditor.error, /Not saved: .*absolute path/);
   await click(view, "tab-reader-drop");
   assert.equal(view.tabEditor.notes.value(), "");
+});
+
+test("notes: an open note box hidden by another mode shows a bar with Show and Discard; with no findings it sits under Other notes", async () => {
+  const { app, view } = await reviewWithNotes("");
+  await click(view, "note-add-1");
+  const state = view.draft.state;
+  state.set_value("keep me");
+  await click(view, "mode-all");
+  await until(() => !view.ctx.loading, "all");
+  UI.clicks.clear(); render(view);
+  assert.ok(UI.clicks.get("note-show"), "the bar says a note is open");
+  await click(view, "note-show");
+  await until(() => view.view === "tab" && view.output?.findings && !view.ctx.loading && !view.ctx.execing, "back on the tab");
+  UI.clicks.clear(); render(view);
+  assert.equal(UI.clicks.has("note-show"), false);
+  assert.ok(UI.clicks.get("note-save"), "the box is shown again");
+  // The review goes away: the box stays, under Other notes.
+  rmSync(join(H.home, ".critique", "reviews", "r1.json"));
+  await click(view, "tab-refresh");
+  await until(() => !view.ctx.loading && !view.ctx.execing && !view.output?.findings, "no review");
+  UI.clicks.clear(); render(view);
+  assert.ok(UI.clicks.get("note-save"), "box under Other notes");
+  await click(view, "mode-all");
+  await until(() => !view.ctx.loading, "all");
+  await click(view, "note-discard");
+  assert.equal(view.draft, null); assert.equal(state.released, true);
+  assert.ok(app);
+});
+
+test("notes: two findings with the same lines get one box, under the first", async () => {
+  const { app } = workspace();
+  const view = await mountIn(app, app);
+  await newTab(view, async (e) => { await click(view, `tab-template-4-${e.id}`); });
+  const reviews = join(H.home, ".critique", "reviews");
+  mkdirSync(reviews, { recursive: true });
+  writeFileSync(join(reviews, "r1.json"), JSON.stringify({ status: "completed", cwd: app, title: "t",
+    hunks: [{ id: 1, filename: "a.txt", hunkIndex: 0, newStart: 1, lines: [" one", "+two"], rawDiff: "@@ -1 +1,2 @@\n one\n+two" }],
+    reviewYaml: { hunks: [{ hunkId: 1, markdownDescription: "## A" }, { hunkId: 1, markdownDescription: "## B" }] } }));
+  await click(view, "tab-refresh");
+  await until(() => !view.ctx.loading && !view.ctx.execing && view.output?.findings?.length === 2, "findings");
+  await click(view, "note-add-1");
+  assert.equal(view.draftAt(), 0);
 });
