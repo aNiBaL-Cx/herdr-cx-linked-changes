@@ -294,13 +294,10 @@ export async function save(io, own, rows) {
   return written;
 }
 
-// ---- Review actions: programs the person configured, launched on one worktree in a new
-// terminal. They live in one file in Herdr's data folder, never in a repository or a worktree
-// config, so a checkout cannot make the panel run anything:
-//   { "version": 1, "actions": [{ "name": "Critique", "command": "critique",
-//       "args": ["{{merge_base}}"], "fetch": false, "modes": ["all"] }] }
-// `command` and `args` are an argv, never a shell string. `modes` empty or absent means the
-// action does not say which comparison it reproduces.
+// ---- Commands the person configured (a diff tab's command and its terminal command), run on one
+// worktree. They live in one file in Herdr's data folder, never in a repository or a worktree config,
+// so a checkout cannot make the panel run anything. `command` and `args` are an argv, never a shell
+// string.
 
 export const PLACEHOLDERS = ["repo", "worktree", "branch", "base", "merge_base", "mode"];
 
@@ -332,11 +329,11 @@ export function expand(args, values) {
   }));
 }
 
-// Throws unless `a` is a usable action. A relative path as the program is refused: it would
+// Throws unless `a` is a usable command: `{ name, command, args }`. A relative path as the program is refused: it would
 // run a file out of whichever worktree is being reviewed.
 export function checkAction(a) {
-  if (!a || typeof a !== "object" || Array.isArray(a)) throw new Error("an action must be an object");
-  if (typeof a.name !== "string" || !a.name.trim()) throw new Error("an action has no name");
+  if (!a || typeof a !== "object" || Array.isArray(a)) throw new Error("a command must be an object");
+  if (typeof a.name !== "string" || !a.name.trim()) throw new Error("a command has no name");
   const label = `"${a.name}"`;
   if (typeof a.command !== "string" || !a.command.trim()) throw new Error(`${label} has no executable`);
   if (a.command.includes("/") && !/^(\/|~\/)/.test(a.command)) throw new Error(`${label}: the executable must be a program name or an absolute path, not a path inside the worktree`);
@@ -347,27 +344,65 @@ export function checkAction(a) {
   return a;
 }
 
-export async function readActions(io, file) {
+// A JSON list of `key` in `file`, each checked by `check`. A missing file is an empty list.
+async function readList(io, file, key, check) {
   const text = await io.read(file).catch(() => null);
-  if (text === null) return { file, text, actions: [] };
+  if (text === null) return { file, text, [key]: [] };
   const name = tilde(file, io.home);
   let data;
   try { data = JSON.parse(text); } catch (e) { throw new Error(`${name} is not valid JSON (${e.message}); fix or delete it`); }
-  if (!data || !Array.isArray(data.actions)) throw new Error(`${name} has no "actions" list; fix or delete it`);
-  try { data.actions.forEach(checkAction); } catch (e) { throw new Error(`${name}: ${e.message}`); }
-  return { file, text, actions: data.actions };
+  if (!data || !Array.isArray(data[key])) throw new Error(`${name} has no "${key}" list; fix or delete it`);
+  try { data[key].forEach(check); } catch (e) { throw new Error(`${name}: ${e.message}`); }
+  return { file, text, [key]: data[key] };
 }
 
 // Replaces the list. Refuses when the file changed since `text` was read or is not valid.
-export async function saveActions(io, file, text, actions) {
-  actions.forEach(checkAction);
-  const now = await readActions(io, file);
+async function saveList(io, file, text, key, check, items) {
+  items.forEach(check);
+  const now = await readList(io, file, key, check);
   if (now.text !== text) throw new Error(`${tilde(file, io.home)} changed since the editor opened; reopen it`);
-  await io.write(file, JSON.stringify({ version: 1, actions }, null, 2) + "\n", text);
+  await io.write(file, JSON.stringify({ version: 1, [key]: items }, null, 2) + "\n", text);
 }
 
+// ---- Diff tabs: commands the panel itself runs on the shown worktree, their output shown in a
+// tab of their own.
+//   { "version": 1, "tabs": [{ "name": "Stat", "command": "git",
+//       "args": ["diff", "--stat", "{{merge_base}}"], "format": "text" }] }
+// `format`: "diff" (coloured unified diff), "text" or "markdown". `run`, optional, `{ name, command,
+// args }`: a command the tab's button starts in a new terminal tab after its confirmation, to make
+// what the tab shows when that is slow or paid (an AI review, say). `refresh`: when the panel runs
+// the tab's command: "manual" (only on Refresh; the default), "open" (also when the tab is opened
+// or the worktree changes) or "auto" (also whenever the panel refreshes). `reader`: "critique"
+// instead of `command` and `args`: the mod reads the newest saved Critique review itself.
+
+export const FORMATS = ["diff", "text", "markdown"];
+export const REFRESH = ["manual", "open", "auto"];
+export const READERS = ["critique"];
+export const policyOf = (tab) => tab.refresh ?? (tab.reader ? "auto" : "manual");
+
+export function checkTab(t) {
+  if (t?.reader !== undefined) {
+    if (typeof t.name !== "string" || !t.name.trim()) throw new Error("a tab has no name");
+    if (!READERS.includes(t.reader)) throw new Error(`"${t.name}": "reader" must be one of ${READERS.join(", ")}`);
+    if (t.command !== undefined || t.args !== undefined) throw new Error(`"${t.name}": a reader tab has no command`);
+  } else checkAction(t);
+  if (t.refresh !== undefined && !REFRESH.includes(t.refresh)) throw new Error(`"${t.name}": "refresh" must be one of ${REFRESH.join(", ")}`);
+  if (!FORMATS.includes(t.format)) throw new Error(`"${t.name}": "format" must be one of ${FORMATS.join(", ")}`);
+  if (t.run !== undefined) {
+    try { checkAction(t.run); } catch (e) { throw new Error(`"${t.name}", its terminal command: ${e.message}`); }
+  }
+  return t;
+}
+
+export const readTabs = (io, file) => readList(io, file, "tabs", checkTab);
+export const saveTabs = (io, file, text, tabs) => saveList(io, file, text, "tabs", checkTab, tabs);
+
+// The review actions file this mod used before diff tabs. Only read, never written: its actions
+// stay in the Review menu.
+export const readActions = (io, file) => readList(io, file, "actions", checkAction);
+
 // Updates the remote-tracking branch `ref` names ("upstream/feat/x": remote upstream, branch
-// feat/x). Only ever called for an action that asks for it. Throws when `ref` is not a branch
+// feat/x). Only ever called for the built-in diff that asks for it. Throws when `ref` is not a branch
 // of one of this repository's remotes, or when the fetch fails.
 export async function fetchBase(io, root, ref) {
   const remotes = (await git(io, root, ["remote"])).stdout.split("\n").filter(Boolean);

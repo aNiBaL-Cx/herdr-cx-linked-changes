@@ -1,8 +1,9 @@
-import { View, div } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup } from "gpui-base";
+import { View, div, svg } from "gpui-kit";
+import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup, TextView } from "gpui-base";
 import { checking, spaces, panes, focused, exec, run, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
 import { locate } from "./context.js";
-import { info, collect, scan, fileDiff, readConfig, gitDirOf, save, resolve, tilde, basename, dirname, repositories, readScopes, scopeOf, saveScope, MODES, READ, CONFIG_FILE, readActions, saveActions, splitArgs, joinArgs, expand, reviewContext, scopeLine, diffCommand, hasCommand } from "./git.js";
+import { readCritique, stamp } from "./critique.js";
+import { info, collect, scan, fileDiff, readConfig, gitDirOf, save, resolve, tilde, basename, dirname, repositories, readScopes, scopeOf, saveScope, MODES, READ, CONFIG_FILE, readTabs, saveTabs, checkTab, readActions, policyOf, FORMATS, REFRESH, PLACEHOLDERS, splitArgs, joinArgs, expand, reviewContext, scopeLine, diffCommand, hasCommand } from "./git.js";
 
 // Linked Changes: everything a feature changed, in the focused worktree and in the worktrees
 // linked to it, grouped by worktree, against each worktree's own base.
@@ -25,8 +26,54 @@ const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" 
 const fileKey = (root, path) => `${root}\0${path}`;
 // Repository scopes, per parent folder, shared by every worktree under it.
 const scopesFile = () => `${appHome()}/data/linked-changes/scopes.json`;
-// Review actions: the only place a command to run can come from.
+// Diff tabs: commands the panel runs on the shown worktree, each shown in a tab of its own.
+// The tab the form describes. The command line is split like a shell would, but never run by one.
+function formTab(editor) {
+  const name = editor.name.value().trim(), refresh = editor.refresh;
+  /** @type {any} */
+  let tab;
+  if (editor.reader) tab = { name, reader: editor.reader, format: "markdown", refresh };
+  else {
+    const [command = "", ...args] = splitArgs(editor.cmd.value());
+    tab = { name, command, args, format: editor.format, refresh };
+  }
+  const [runCommand = "", ...runArgs] = splitArgs(editor.runCmd.value());
+  if (runCommand) tab.run = { name: editor.runName.value().trim() || "Run", command: runCommand, args: runArgs };
+  return tab;
+}
+
+// A hint for a command line that asks for ANSI colours, which the panel shows as noise.
+function ansiWarning(line) {
+  let args;
+  try { args = splitArgs(line); } catch { return null; }
+  return args.some((a) => a === "--color" || a === "--color=always" || a === "color.ui=always")
+    ? "--color prints ANSI codes, which show here as noise: use --no-color." : null;
+}
+
+const previewLines = (text) => (text ?? "").replace(/\n$/, "").split("\n").slice(0, 12).filter((l, i, all) => all.length > 1 || l);
+
+const tabsFile = () => `${appHome()}/data/linked-changes/diff-tabs.json`;
+// The review actions of earlier versions: read only, listed in the Review menu.
 const actionsFile = () => `${appHome()}/data/linked-changes/review-actions.json`;
+// Makes a Critique review of the worktree from $1 (the merge base) with Claude. Runs in the terminal
+// tab, whose login shell has your PATH (Herdr's own may lack ~/.bun/bin). Critique's Claude adapter
+// bundles an old Claude Code, so it is pointed at yours.
+const CRITIQUE_RUN = String.raw`command -v critique >/dev/null || { echo "critique is not installed, or not on your login shell's PATH."; exit 127; }; [ -n "$CLAUDE_CODE_EXECUTABLE" ] || CLAUDE_CODE_EXECUTABLE=$(command -v claude); export CLAUDE_CODE_EXECUTABLE; exec critique review "$1" --agent claude`;
+// Starting points for a new diff tab. `git diff <merge base>` compares tracked files only. These
+// read-only Git commands and the Critique reader refresh on their own; a command typed by hand
+// starts with manual refresh.
+const TEMPLATES = [
+  { name: "Ignore whitespace", command: "git", args: ["diff", "-w", "--no-color", "--no-ext-diff", "{{merge_base}}"], format: "diff", refresh: "auto" },
+  { name: "Stat", command: "git", args: ["diff", "--stat", "--no-color", "{{merge_base}}"], format: "text", refresh: "auto" },
+  { name: "Word diff", command: "git", args: ["diff", "--word-diff=plain", "--no-color", "--no-ext-diff", "{{merge_base}}"], format: "text", refresh: "auto" },
+  { name: "Commits", command: "git", args: ["log", "--oneline", "--no-color", "{{merge_base}}..HEAD"], format: "text", refresh: "auto" },
+  { name: "Critique review", reader: "critique", format: "markdown", refresh: "auto",
+    run: { name: "New review with Claude", command: "sh", args: ["-c", CRITIQUE_RUN, "critique-review", "{{merge_base}}"] } },
+];
+const REFRESH_LABELS = { manual: "Manual", open: "On open", auto: "Automatic" };
+// Herdr's shipped workspace-chrome mod carries these Lucide icons.
+const icon = (name, size = 12) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
+const withIcon = (name, label) => h_flex().gap(5).items_center().child(icon(name)).when(Boolean(label), (e) => e.child(label));
 const BUILTIN = [
   { name: "Git diff", builtin: true, fetch: false },
   { name: "Git diff · fetch base first", builtin: true, fetch: true },
@@ -47,10 +94,13 @@ const rowHeight = size => Math.ceil(size * 1.8), charWidth = size => size * 0.64
 const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
 
 function diffRows(lines) {
-  let old = 0, next = 0;
+  let old = 0, next = 0, header = false;
   return lines.map((line) => {
     const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
-    if (match) { old = +match[1]; next = +match[2]; return { kind: "@", text: line }; }
+    if (match) { old = +match[1]; next = +match[2]; header = false; return { kind: "@", text: line }; }
+    // A file's header in a whole diff: its ---/+++ lines are not changed lines.
+    if (/^(diff --git |Index: )/.test(line)) header = true;
+    if (header) return { kind: "", text: line };
     const kind = line[0];
     if (kind === "-") return { kind, number: old++, text: untab(line.slice(1)) || " " };
     if (kind === "+") return { kind, number: next++, text: untab(line.slice(1)) || " " };
@@ -76,8 +126,9 @@ function addedDiff(text, path) {
 
 export default class LinkedChanges extends View {
   init(_props, cx) {
-    this.mode = "all"; this.mode_ = "all"; this.collapsed = new Set();
-    this.groups = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.actions = [];
+    // `view`: "diff", or "tab" for the diff tab named `tab`, whose last run is `output`.
+    this.mode = "all"; this.mode_ = "all"; this.view = "diff"; this.tab = null; this.output = null; this.collapsed = new Set();
+    this.groups = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.tabs = [];
     // The last focused terminal per space. The refresh below resolves it already: during init the
     // terminal this pane was split from still has focus.
     this.last = new Map(); this.next = null;
@@ -91,7 +142,7 @@ export default class LinkedChanges extends View {
   loc() { return locate({ spaces: spaces(), panes: panes(), focused: focused(), home: home() }, this.last); }
 
   // An open form or a review waiting to run: a new context waits for it (see refresh).
-  busy() { return Boolean(this.editor || this.scopeEditor || this.actionsEditor || this.pending); }
+  busy() { return Boolean(this.editor || this.scopeEditor || this.tabEditor || this.pending); }
 
   tick(cx) {
     const ctx = this.ctx, now = Date.now(), k = keyOf(this.loc());
@@ -117,7 +168,9 @@ export default class LinkedChanges extends View {
 
   get files() { return this.groups.flatMap((g) => g.files.map((f) => ({ ...f, root: g.root, group: g }))); }
 
-  refresh(cx) {
+  // `reason`: "manual" (the Refresh link), "open" (a tab was opened), or none (a poll, a folder
+  // change). It decides whether the shown diff tab runs its command; see policyOf.
+  refresh(cx, reason) {
     const loc = this.loc(), next = keyOf(loc), old = this.ctx, root = old?.self?.root;
     if (next !== old?.key) {
       // The shown worktree's root: nothing to reload. A folder under it may be another worktree
@@ -144,8 +197,10 @@ export default class LinkedChanges extends View {
         if (!on) {
           try { scopes = (await readScopes(io, scopesFile())).scopes; this.scopeError = null; }
           catch (e) { this.scopeError = `${e.message}. Discovering every repository until it is fixed.`; }
-          try { this.actions = (await readActions(io, actionsFile())).actions; this.actionsError = null; }
-          catch (e) { this.actions = []; this.actionsError = e.message; }
+          try { this.tabs = (await readTabs(io, tabsFile())).tabs; this.tabsError = null; }
+          catch (e) { this.tabs = []; this.tabsError = e.message; }
+          try { this.legacy = (await readActions(io, actionsFile())).actions; this.legacyError = null; }
+          catch (e) { this.legacy = []; this.legacyError = e.message; }
         }
         const found = await collect(io, cwd, ctx.cache, undefined, (parent) => scopeOf(scopes, parent));
         if (stale()) return;
@@ -168,6 +223,16 @@ export default class LinkedChanges extends View {
         if (this.open && !this.files.some((f) => fileKey(f.root, f.path) === this.open)) { this.open = null; this.setLines([]); }
         if (!this.open && !this.closed) { const first = this.files[0]; if (first) this.open = fileKey(first.root, first.path); }
         if (this.open) await this.load(this.open, ctx, run);
+        const tab = this.view === "tab" && !on ? this.tabs.find((x) => x.name === this.tab) : null;
+        // The first run of a new context counts as opening the tab.
+        const why = reason ?? (run === 1 ? "open" : "poll"), policy = tab ? policyOf(tab) : null;
+        if (this.view === "tab" && !on && (!tab || why === "manual" || policy === "auto" || (policy === "open" && why === "open"))) {
+          // One tab command at a time per worktree: a later refresh waits, then runs only if still current.
+          while (ctx.execing) await ctx.execing.catch(() => {});
+          if (stale()) return;
+          const output = await this.runTab(ctx, stale);
+          if (output && !stale()) this.showOutput(output);
+        }
       } catch (e) { if (!stale()) this.error = String(e?.message ?? e); }
       finally {
         if (run === ctx.run) {
@@ -186,9 +251,10 @@ export default class LinkedChanges extends View {
     if (old && this.busy()) { this.next = loc; return; }
     for (const w of old?.watches.values() ?? []) w?.cancel();
     this.ctx = { key, cwd: loc.cwd, on: loc.on, watches: new Map(), doneAt: 0, gap: 2000, pollAt: 0, run: 0, cache: {} };
-    this.groups = []; this.open = null; this.closed = false; this.error = null; this.note = null; this.limited = 0;
-    this.closeEditor(); this.closeScope(); this.closeActions();
-    this.menu = null; this.pending = null; this.reviewError = null;
+    this.groups = []; this.open = null; this.closed = false; this.error = null; this.note = null; this.limited = 0; this.output = null;
+    if (loc.on) this.view = "diff";
+    this.closeEditor(); this.closeScope(); this.closeTab();
+    this.menu = null; this.pending = null; this.reviewError = null; this.reviewRoot = null;
     this.setLines([]);
   }
 
@@ -223,11 +289,12 @@ export default class LinkedChanges extends View {
         lines = first < 0 ? [file.binary ? "Binary file changed" : "No text diff (mode change only)"] : all.slice(first);
       }
     } catch (e) { lines = [`Cannot show this diff: ${e?.message ?? e}`]; }
-    if (ctx === this.ctx && run === ctx.run && this.open === id) this.setLines(capLines(lines));
+    if (ctx === this.ctx && run === ctx.run && this.open === id && this.view === "diff") this.setLines(capLines(lines));
   }
 
-  setLines(lines) {
-    this.rows = diffRows(lines);
+  // `text`: plain lines, no diff colours or line numbers.
+  setLines(lines, text = false) {
+    this.rows = text ? lines.map((l) => ({ kind: "t", text: untab(l) || " " })) : diffRows(lines);
     this.longest = Math.max(0, ...this.rows.map(row => displayColumns(row.text)));
     this.gutterChars = Math.max(4, String(Math.max(0, ...this.rows.map(row => row.number ?? 0))).length);
   }
@@ -241,9 +308,184 @@ export default class LinkedChanges extends View {
   }
 
   setMode(mode, cx) {
-    if (mode === this.mode) return;
-    this.mode = mode; this.setLines([]);
+    if (mode === this.mode && this.view === "diff") return;
+    this.view = "diff"; this.mode = mode; this.setLines([]);
     this.refresh(cx);
+  }
+
+  // ---- Diff tabs ----
+
+  showTab(name, cx) {
+    if (this.view === "tab" && this.tab === name) return;
+    this.view = "tab"; this.tab = name; this.output = null; this.setLines([]);
+    this.refresh(cx, "open");
+  }
+
+  // Runs the shown tab's command in the shown worktree. Null when `stale()` turned true first.
+  async runTab(ctx, stale) {
+    const tab = this.tabs.find((x) => x.name === this.tab);
+    if (!tab) return { name: this.tab, format: "text", text: "", error: `No diff tab named "${this.tab}" in ${tilde(tabsFile(), home())}` };
+    const p = this.execTab(ctx.self?.root, tab, () => !stale());
+    ctx.execing = p;
+    try { return await p; } finally { if (ctx.execing === p) ctx.execing = null; }
+  }
+
+  // Runs a tab's command in `root`, with the All mode's placeholder values. Starts nothing, and
+  // returns null, once `live()` is false.
+  async execTab(root, tab, live) {
+    const out = { name: tab.name, format: tab.format, text: "", error: null, at: Date.now() };
+    if (!root) { out.error = "No worktree"; return out; }
+    try {
+      const io = ioFor(null), c = await reviewContext(io, root, "all");
+      if (tab.reader) return live() ? { ...out, ...(await readCritique(io, c)) } : null;
+      out.scope = scopeLine(c);
+      const program = await this.program(io, tab.command, root);
+      if (!live()) return null;
+      const r = await io.exec(program, expand(tab.args, c), root, 30000);
+      out.text = r.stdout.length > MAX_COPY ? r.stdout.slice(0, MAX_COPY) + `\n… output truncated at ${MAX_COPY / 1024} KiB` : r.stdout;
+      if (r.code !== 0) out.error = `Exited with ${r.code}${r.stderr.trim() ? `: ${r.stderr.trim()}` : ""}`;
+    } catch (e) { out.error = e?.message ?? String(e); }
+    return live() ? out : null;
+  }
+
+  showOutput(output) {
+    this.output = output;
+    if (output.format === "markdown") return this.setLines([]);
+    const lines = output.text ? output.text.replace(/\n$/, "").split("\n") : [];
+    this.setLines(capLines(lines), output.format === "text");
+  }
+
+  // ---- Diff tab editor: one tab, new (`name` null) or existing ----
+
+  editTab(name, cx) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.on || this.tabEditor) return;
+    cx.spawn(async (cx) => {
+      let stored;
+      try { stored = await readTabs(ioFor(null), tabsFile()); }
+      catch (e) { this.reviewError = e.message; return cx.notify(); }
+      if (ctx !== this.ctx) return;
+      const tab = name === null ? null : stored.tabs.find((x) => x.name === name);
+      const field = (placeholder) => InputState.new({ placeholder });
+      const editor = { id: (this.editors = (this.editors ?? 0) + 1), text: stored.text, tabs: stored.tabs, index: tab ? stored.tabs.indexOf(tab) : -1, format: "diff", error: null, saving: false,
+        showRun: false, preview: null, previewing: false, reader: null, refresh: "manual", deleting: false,
+        name: field("Tab name"), cmd: field("e.g. git diff -w {{merge_base}}"), runName: field("e.g. Run review"), runCmd: field("e.g. critique review {{merge_base}}") };
+      if (tab) this.fillTab(editor, tab);
+      this.tabEditor = editor; this.pending = null;
+      cx.notify();
+    });
+  }
+
+  fillTab(editor, tab) {
+    editor.name.set_value(tab.name); editor.cmd.set_value(tab.reader ? "" : joinArgs([tab.command, ...tab.args])); editor.format = tab.format;
+    editor.reader = tab.reader ?? null; editor.refresh = policyOf(tab);
+    editor.runName.set_value(tab.run?.name ?? ""); editor.runCmd.set_value(tab.run ? joinArgs([tab.run.command, ...tab.run.args]) : "");
+    editor.showRun = Boolean(tab.run); editor.preview = null;
+  }
+
+  closeTab() {
+    const editor = this.tabEditor;
+    this.tabEditor = null;
+    for (const f of ["name", "cmd", "runName", "runCmd"]) editor?.[f].release();
+  }
+
+  // Saves the edited tab, or removes it, and shows the result.
+  saveTab(remove, cx) {
+    const editor = this.tabEditor;
+    if (!editor || editor.saving) return;
+    const tabs = [...editor.tabs], old = tabs[editor.index]?.name ?? null;
+    let tab = null;
+    try {
+      if (remove) tabs.splice(editor.index, 1);
+      else {
+        tab = formTab(editor);
+        if (tabs.some((x, i) => i !== editor.index && x.name === tab.name)) throw new Error(`a tab named "${tab.name}" already exists`);
+        if (editor.index >= 0) tabs[editor.index] = tab; else tabs.push(tab);
+      }
+    } catch (e) { editor.error = `Not saved: ${e.message}`; return cx.notify(); }
+    editor.saving = true; editor.error = null; cx.notify();
+    cx.spawn(async (cx) => {
+      const io = ioFor(null), file = tabsFile();
+      try {
+        await io.exec("mkdir", ["-p", dirname(file)], appHome());
+        await saveTabs(io, file, editor.text, tabs);
+        if (this.tabEditor !== editor) return;
+        this.closeTab(); this.tabs = tabs; this.tabsError = null;
+        if (tab) { this.view = "diff"; this.showTab(tab.name, cx); }
+        else if (this.view === "tab" && this.tab === old) this.setMode(this.mode, cx);
+      } catch (e) { editor.error = `Not saved: ${e?.message ?? e}`; }
+      finally { editor.saving = false; cx.notify(); }
+    });
+  }
+
+  // Runs the form's command once and shows the start of its output in the form.
+  previewTab(cx) {
+    const editor = this.tabEditor, root = this.ctx?.self?.root;
+    if (!editor || editor.previewing) return;
+    let tab;
+    try { tab = formTab(editor); tab.name ||= "Preview"; checkTab(tab); }
+    catch (e) { editor.preview = { error: e.message, text: "" }; return cx.notify(); }
+    editor.previewing = true; cx.notify();
+    cx.spawn(async (cx) => {
+      const out = await this.execTab(root, tab, () => this.tabEditor === editor);
+      editor.previewing = false;
+      if (out) { editor.preview = out; cx.notify(); }
+    });
+  }
+
+  tabEditorView(t) {
+    const editor = this.tabEditor, mono = settings().font_family ?? "JetBrains Mono";
+    const input = (state) => div().h(26).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
+      .child(Input.new(state).h_full().text_size(11).text_color(t.foreground));
+    const label = (text, tip) => div().id(`tab-label-${text}`).w(70).flex_none().text_size(11).text_color(t.dim).child(text).when(Boolean(tip), (e) => e.tooltip(tip));
+    const row = (text, el, tip) => h_flex().gap(8).items_center().child(label(text, tip)).child(el.flex_1().min_w(0));
+    const chip = (id, text, onClick) => div().id(id).h(22).px(8).flex().items_center().rounded(11).border_1().border_color(t.border).cursor_pointer()
+      .text_size(11).text_color(t.foreground).hover((s) => s.bg(t.hover)).on_click((_e, cx) => onClick(cx)).child(text);
+    const heading = (text) => div().text_size(10).font_semibold().text_color(t.dim).child(text);
+    const warning = ansiWarning(editor.cmd.value());
+    const preview = editor.preview;
+    return v_flex().flex_1().min_h(0).on_key_down((e, cx) => this.escape(e, cx, () => this.closeTab()))
+      .child(v_flex().id("tab-form").flex_1().min_h(0).overflow_y_scroll().px(14).py(10).gap(8)
+        .child(div().text_size(11).text_color(t.dim).child("Runs in the shown worktree; its output shows in its own tab."))
+        .when(editor.index < 0, (e) => e.child(v_flex().gap(4).child(heading("START FROM"))
+          .child(h_flex().flex_wrap().gap(6).children(TEMPLATES.map((x, i) => chip(`tab-template-${i}-${editor.id}`, x.name, (cx) => { this.fillTab(editor, x); cx.notify(); }))))))
+        .child(row("Tab name", input(editor.name)))
+        .when(Boolean(editor.reader), (e) => e.child(h_flex().gap(8).child(label("Reads")).child(div().id("tab-reader").flex_1().text_size(11).text_color(t.foreground)
+          .child("The newest saved Critique review of the worktree, with whether it still matches the diff. Runs no command and no AI."))
+          .child(this.link("tab-reader-drop", "Use a command", t, (cx) => { editor.reader = null; editor.format = "text"; editor.refresh = "manual"; cx.notify(); }))))
+        .when(!editor.reader, (e) => e.child(row("Command", input(editor.cmd), "Split on spaces; quote an argument that holds spaces. Never run through a shell.")))
+        .when(!editor.reader, (e) => e.child(h_flex().gap(8).items_center().child(div().w(70).flex_none())
+          .child(h_flex().flex_1().min_w(0).flex_wrap().gap(4).children(PLACEHOLDERS.map((p) => chip(`tab-ph-${p}-${editor.id}`, `{{${p}}}`, (cx) => {
+            const v = editor.cmd.value(); editor.cmd.set_value(v && !/\s$/.test(v) ? `${v} {{${p}}}` : `${v}{{${p}}}`); cx.notify();
+          }).tooltip("Add to the command; filled with the All mode's value"))))))
+        .when(Boolean(warning), (e) => e.child(h_flex().gap(8).child(div().w(70).flex_none()).child(div().id("tab-color-hint").flex_1().text_size(11).text_color(t.ansi3).child(warning))))
+        .child(h_flex().gap(8).items_center().child(label("Refresh", "Manual: only when you press Refresh. On open: also when you open the tab or the worktree changes. Automatic: also whenever the panel refreshes, as files change."))
+          .children(REFRESH.map((r) => this.link(`tab-refresh-${r}-${editor.id}`, REFRESH_LABELS[r], t, (cx) => { editor.refresh = r; cx.notify(); }, editor.refresh === r))))
+        .child(h_flex().gap(8).items_center().child(label("Show as", "Diff: a unified diff with colours and line numbers. Text and Markdown: as it is. Pagers and ANSI colours do not work here."))
+          .children((editor.reader ? ["markdown"] : FORMATS).map((f) => this.link(`tab-format-${f}-${editor.id}`, f[0].toUpperCase() + f.slice(1), t, (cx) => { editor.format = f; cx.notify(); }, editor.format === f)))
+          .child(div().flex_1())
+          .child(this.link("tab-preview", withIcon("terminal", editor.previewing ? "Running…" : "Preview"), t, (cx) => this.previewTab(cx)).tooltip("Run the command once and show the start of its output")))
+        .when(Boolean(preview), (e) => e.child(v_flex().id("tab-preview-out").flex_none().max_h(180).overflow_y_scroll().p(8).rounded(6).bg(t.raised).font_family(mono).text_size(10)
+          .when(Boolean(preview.error), (x) => x.child(div().text_color(t.ansi1).child(preview.error)))
+          .children(previewLines(preview.text).map((l) => div().truncate().text_color(t.foreground).child(l || " ")))
+          .when(!preview.error && !preview.text, (x) => x.child(div().text_color(t.dim).child("No output")))))
+        .when(!editor.showRun, (e) => e.child(h_flex().child(this.link("tab-run-add", "+ Add terminal button", t, (cx) => { editor.showRun = true; cx.notify(); })
+          .tooltip("A button in the tab that starts a command in a new terminal tab, for output that is slow or paid to make, such as an AI review"))))
+        .when(editor.showRun, (e) => e
+          .child(h_flex().pt(6).items_center().child(div().flex_1().child(heading("TERMINAL BUTTON")))
+            .child(this.link("tab-run-drop", "Remove button", t, (cx) => { editor.showRun = false; editor.runName.set_value(""); editor.runCmd.set_value(""); cx.notify(); })))
+          .child(div().text_size(11).text_color(t.dim).child("Starts in a new terminal tab of the shown worktree, after its confirmation."))
+          .child(row("Label", input(editor.runName)))
+          .child(row("Command", input(editor.runCmd), "Same rules and placeholders as the tab's command."))))
+      .when(Boolean(editor.error), (e) => e.child(div().flex_none().px(12).py(6).text_size(11).text_color(t.ansi1).child(editor.error)))
+      .child(h_flex().flex_none().p(8).gap(8).items_center().border_t(1).border_color(t.border)
+        .child(div().flex_1())
+        .when(editor.index >= 0, (e) => e.child(this.button("tab-delete", editor.deleting ? "Delete: click again" : "Delete tab", t, (cx) => {
+          if (editor.deleting) return this.saveTab(true, cx);
+          editor.deleting = true; cx.notify();
+        }).tooltip(`Deletes this tab and its command from ${tilde(tabsFile(), home())}`)))
+        .child(this.button("tab-cancel", "Cancel", t, (cx) => { this.closeTab(); cx.notify(); }))
+        .child(this.button("tab-save", editor.saving ? "Saving…" : "Save", t, (cx) => this.saveTab(false, cx), true).tooltip(`Saved in ${tilde(tabsFile(), home())}`)));
   }
 
   // ---- Copy ----
@@ -273,15 +515,7 @@ export default class LinkedChanges extends View {
       for (const g of groups) {
         push(this.header(g));
         if (g.error || !g.range) continue;
-        const tracked = g.files.filter((f) => !f.fresh).map((f) => f.path);
-        if (tracked.length) {
-          const x = await io.exec("git", [...READ, "diff", g.range.from, ...(g.range.to ? [g.range.to] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--", ...tracked], g.root);
-          push(x.code === 0 ? x.stdout : `[git diff failed: ${x.stderr.trim()}]`);
-        }
-        for (const f of g.files.filter((f) => f.fresh)) {
-          const text = await io.read(`${g.root}/${f.path}`).catch(() => null);
-          push(`--- /dev/null\n+++ b/${f.path} (untracked)\n${addedDiff(text, f.path).lines.join("\n")}`);
-        }
+        for (const part of await this.diffParts(io, g)) push(part);
         if (g.total > g.files.length) push(`[${g.total - g.files.length} more files not included]`);
       }
       if (cut) parts.push(`[truncated at ${MAX_COPY / 1024} KiB: this is not the complete diff]`);
@@ -290,6 +524,20 @@ export default class LinkedChanges extends View {
       this.note = cut ? "Copied the diff, truncated at 1 MiB" : "Copied the diff of every shown worktree";
       cx.notify();
     });
+  }
+
+  // A group's diff in its mode: git's diff of the tracked files, then each untracked file as added.
+  async diffParts(io, g) {
+    const parts = [], tracked = g.files.filter((f) => !f.fresh).map((f) => f.path);
+    if (tracked.length) {
+      const x = await io.exec("git", [...READ, "diff", g.range.from, ...(g.range.to ? [g.range.to] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--", ...tracked], g.root);
+      parts.push(x.code === 0 ? x.stdout : `[git diff failed: ${x.stderr.trim()}]`);
+    }
+    for (const f of g.files.filter((f) => f.fresh)) {
+      const text = await io.read(`${g.root}/${f.path}`).catch(() => null);
+      parts.push(`--- /dev/null\n+++ b/${f.path} (untracked)\n${addedDiff(text, f.path).lines.join("\n")}`);
+    }
+    return parts;
   }
 
   // ---- Edit links ----
@@ -514,14 +762,19 @@ export default class LinkedChanges extends View {
     const io = ioFor(null);
     const c = await reviewContext(io, g.root, mode, { fetch });
     if (action.builtin) return { c, argv: diffCommand(c) };
-    const program = action.command.startsWith("~/") ? home() + action.command.slice(1) : action.command;
-    if (!(await hasCommand(io, program, c.worktree))) throw new Error(`"${action.command}" was not found on PATH. Install it yourself, or set the action's executable to an absolute path. Nothing was run.`);
-    return { c, argv: [program, ...expand(action.args, c)] };
+    return { c, argv: [await this.program(io, action.command, c.worktree), ...expand(action.args, c)] };
+  }
+
+  // The configured executable, `~/` expanded. Throws when Herdr's PATH cannot find it.
+  async program(io, command, cwd) {
+    const program = command.startsWith("~/") ? home() + command.slice(1) : command;
+    if (!(await hasCommand(io, program, cwd))) throw new Error(`"${command}" was not found on PATH. Install it yourself, or set the executable to an absolute path. Nothing was run.`);
+    return program;
   }
 
   // A menu pick. The built-in diff opens at once; a configured command is shown first.
-  review(g, action, cx) {
-    const ctx = this.ctx, mode = this.mode_, space = activeSpace();
+  review(g, action, cx, mode = this.mode_) {
+    const ctx = this.ctx, space = activeSpace();
     this.menu = null; this.pending = null; this.reviewError = null; this.note = null;
     if (action.modes?.length && !action.modes.includes(mode)) {
       this.reviewError = `"${action.name}" reviews ${action.modes.map((m) => MODE_LABELS[m]).join(" or ")} only; the panel shows ${MODE_LABELS[mode]}. Switch mode to run it.`;
@@ -557,24 +810,44 @@ export default class LinkedChanges extends View {
     });
   }
 
-  reviewMenu(g, t) {
-    const open = this.menu === g.root, mode = this.mode_;
-    const trigger = div().id(`review-${g.root}`).h(18).px(6).flex().items_center().rounded(5).border_1().border_color(t.border).cursor_pointer()
-      .text_size(10).text_color(t.muted).hover((s) => s.bg(t.hover)).tooltip("Review this worktree's changes in a new terminal tab")
-      .on_click((_e, cx) => { cx.stop_propagation(); this.menu = g.root; cx.notify(); }).child("Review ▾");
-    const item = (id, label, hint, onClick) => h_flex().id(`review-${id}-${g.root}`).px(8).py(4).gap(8).rounded(4).cursor_pointer().text_size(11).hover((s) => s.bg(t.hover))
+  // The worktree a review runs on: the one picked in the Review menu, else the shown one.
+  reviewGroup() {
+    return this.groups.find((g) => g.root === this.reviewRoot) ?? this.groups.find((g) => g.root === this.ctx?.self?.root) ?? this.groups[0] ?? null;
+  }
+
+  // Diff tabs use the All mode's values, so a review started from one does too.
+  reviewMode() { return this.view === "tab" ? "all" : this.mode_; }
+
+  // One Review menu for the panel: pick a worktree when several are shown, then an action.
+  reviewMenu(t) {
+    const open = this.menu === "review", mode = this.reviewMode(), g = this.reviewGroup();
+    const trigger = div().id("review-menu-button").h(22).px(8).flex().items_center().rounded(5).cursor_pointer()
+      .text_size(11).text_color(t.dim).hover((s) => s.bg(t.hover)).tooltip("Review the changes of a worktree in a new terminal tab")
+      .on_click((_e, cx) => { cx.stop_propagation(); this.menu = open ? null : "review"; cx.notify(); })
+      .child(withIcon("terminal", h_flex().gap(3).items_center().child("Review").child(icon("chevron-down", 10))));
+    const item = (id, label, hint, onClick, active = false) => h_flex().id(`review-${id}`).px(8).py(4).gap(8).rounded(4).cursor_pointer().text_size(11)
+      .when(active, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
-      .child(div().flex_1().text_color(hint ? t.dim : t.foreground).child(label))
+      .child(div().flex_1().min_w(0).truncate().text_color(hint ? t.dim : t.foreground).child(label))
       .when(Boolean(hint), (e) => e.child(div().flex_none().text_size(10).text_color(t.dim).child(hint)));
-    return Popup.new(`review-menu-${g.root}`, trigger).flex_none().anchor("top_right").when(open, (el) => el.content(
-      v_flex().min_w(230).p(4).rounded(6).border_1().border_color(t.border).bg(t.raised).shadow_md()
+    const heading = (text) => div().px(8).pt(4).pb(2).text_size(10).font_semibold().text_color(t.dim).child(text);
+    const run = (a) => (cx) => { if (g) this.review(g, a, cx, mode); };
+    return Popup.new("review-menu", trigger).flex_none().anchor("top_right").when(open, (el) => el.content(
+      v_flex().min_w(240).max_w(360).p(4).rounded(6).border_1().border_color(t.border).bg(t.raised).shadow_md()
         .on_mouse_down_out((_e, cx) => { this.menu = null; cx.notify(); })
-        .children(BUILTIN.map((a, i) => item(`builtin-${i}`, a.name, null, (cx) => this.review(g, a, cx))))
-        .children(this.actions.map((a, i) => item(`action-${i}`, a.name,
-          a.modes?.length && !a.modes.includes(mode) ? `${a.modes.map((m) => MODE_LABELS[m]).join(", ")} only` : null, (cx) => this.review(g, a, cx))))
-        .when(Boolean(this.actionsError), (e) => e.child(div().px(8).py(4).max_w(300).text_size(10).text_color(t.ansi1).child(this.actionsError)))
-        .child(div().my(4).h(1).bg(t.border))
-        .child(item("configure", "Configure review actions…", null, (cx) => this.editActions(cx)))));
+        .when(this.groups.length > 1, (e) => e.child(heading("WORKTREE"))
+          .children(this.groups.map((x, i) => h_flex().id(`review-worktree-${i}`).px(8).py(4).gap(8).rounded(4).cursor_pointer().text_size(11).hover((s) => s.bg(t.hover))
+            .tooltip(tilde(x.root, home()))
+            .on_click((_e, cx) => { cx.stop_propagation(); this.reviewRoot = x.root; cx.notify(); })
+            .child(div().w(12).flex_none().child(x === g ? icon("check") : ""))
+            .child(div().flex_none().text_color(t.foreground).child(x.label))
+            .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(t.dim).child(tilde(x.root, home())))))
+          .child(div().my(4).h(1).bg(t.border)))
+        .child(heading(`ACTIONS · ${MODE_LABELS[mode]}${g ? ` · ${g.label}` : ""}`))
+        .children(BUILTIN.map((a, i) => item(`builtin-${i}`, a.name, null, run(a))))
+        .when(this.legacy?.length > 0, (e) => e.child(heading("FROM REVIEW-ACTIONS.JSON"))
+          .children(this.legacy.map((a, i) => item(`legacy-${i}`, a.name, a.fetch ? "fetches base" : null, run(a)).tooltip(`$ ${joinArgs([a.command, ...a.args])} · shown before it runs`))))
+        .when(Boolean(this.legacyError), (e) => e.child(div().px(8).py(4).text_size(10).text_color(t.ansi1).child(this.legacyError)))));
   }
 
   // The command about to run, where, and what it may not match. Shown before any configured
@@ -594,94 +867,6 @@ export default class LinkedChanges extends View {
       .child(h_flex().gap(8).pt(2).child(div().flex_1())
         .child(this.button("review-cancel", "Cancel", t, (cx) => { this.pending = null; cx.notify(); }))
         .child(this.button("review-run", this.launching ? "Starting…" : "Run", t, (cx) => this.launch(g, action, mode, space, cx), true)));
-  }
-
-  // ---- Review actions editor ----
-
-  editActions(cx) {
-    const ctx = this.ctx;
-    this.menu = null;
-    if (!ctx || ctx.on || this.actionsEditor) return;
-    cx.spawn(async (cx) => {
-      let stored;
-      try { stored = await readActions(ioFor(null), actionsFile()); }
-      catch (e) { this.reviewError = e.message; return cx.notify(); }
-      if (ctx !== this.ctx) return;
-      const editor = { text: stored.text, rows: [], next: 0, error: null, saving: false };
-      for (const a of stored.actions) this.addAction(editor, a);
-      this.actionsEditor = editor; this.pending = null;
-      cx.notify();
-    });
-  }
-
-  addAction(editor, a = { name: "", command: "", args: [], fetch: false }) {
-    const field = (placeholder, value) => { const s = InputState.new({ placeholder }); s.set_value(value); return s; };
-    editor.rows.push({ id: editor.next++, raw: a, fetch: Boolean(a.fetch), modes: new Set(a.modes ?? []),
-      name: field("Name", a.name), command: field("Executable", a.command), args: field("Arguments, e.g. review {{merge_base}} --agent claude", joinArgs(a.args)) });
-  }
-
-  closeActions() {
-    for (const r of this.actionsEditor?.rows ?? []) { r.name.release(); r.command.release(); r.args.release(); }
-    this.actionsEditor = null;
-  }
-
-  saveActions(cx) {
-    const editor = this.actionsEditor;
-    if (!editor || editor.saving) return;
-    let actions;
-    try {
-      actions = editor.rows.map((r) => ({ ...r.raw, name: r.name.value().trim(), command: r.command.value().trim(),
-        args: splitArgs(r.args.value()), fetch: r.fetch, modes: MODES.filter((m) => r.modes.has(m)) }));
-    } catch (e) { editor.error = `Not saved: ${e.message}`; return cx.notify(); }
-    editor.saving = true; editor.error = null; cx.notify();
-    cx.spawn(async (cx) => {
-      const io = ioFor(null), file = actionsFile();
-      try {
-        await io.exec("mkdir", ["-p", dirname(file)], appHome());
-        await saveActions(io, file, editor.text, actions);
-        if (this.actionsEditor !== editor) return;
-        this.closeActions(); this.actions = actions; this.actionsError = null;
-      } catch (e) { editor.error = `Not saved: ${e?.message ?? e}`; }
-      finally { editor.saving = false; cx.notify(); }
-    });
-  }
-
-  actionsView(t) {
-    const editor = this.actionsEditor, rows = editor.rows;
-    const input = (state) => div().h(26).px(8).flex().items_center().rounded(6).border_1().border_color(t.border)
-      .child(Input.new(state).h_full().text_size(11).text_color(t.foreground));
-    const move = (i, by) => { const [r] = rows.splice(i, 1); rows.splice(i + by, 0, r); };
-    return v_flex().flex_1().min_h(0).on_key_down((e, cx) => this.escape(e, cx, () => this.closeActions()))
-      .child(v_flex().flex_none().px(14).pt(10).pb(4).gap(2)
-        .child(div().text_size(11).text_color(t.dim).child("Commands the Review menu can start in a new terminal tab, in the chosen worktree. The executable and each argument are passed as they are, never through a shell line."))
-        .child(div().text_size(11).text_color(t.dim).child("Placeholders in arguments: {{repo}} {{worktree}} {{branch}} {{base}} {{merge_base}} {{mode}}. Quote an argument that holds spaces."))
-        .child(div().text_size(11).text_color(t.blocked).child(AI_NOTICE)))
-      .child(div().flex_1().min_h(0).relative()
-        .child(v_flex().id("actions-list").absolute().inset_0().overflow_y_scroll().px(8).pb(8).gap(6)
-          .children(rows.map((r, i) => v_flex().flex_none().p(8).gap(6).rounded(7).border_1().border_color(t.border)
-            .child(h_flex().gap(4).items_center()
-              .child(input(r.name).flex_1().min_w(0))
-              .when(i > 0, (e) => e.child(this.link(`action-up-${r.id}`, "↑", t, (cx) => { move(i, -1); cx.notify(); })))
-              .when(i < rows.length - 1, (e) => e.child(this.link(`action-down-${r.id}`, "↓", t, (cx) => { move(i, 1); cx.notify(); })))
-              .child(this.link(`action-remove-${r.id}`, "Remove", t, (cx) => { rows.splice(i, 1); r.name.release(); r.command.release(); r.args.release(); cx.notify(); })))
-            .child(h_flex().gap(6).items_center().child(input(r.command).w(120).flex_none()).child(input(r.args).flex_1().min_w(0)))
-            .child(h_flex().gap(4).items_center()
-              .child(h_flex().id(`action-fetch-${r.id}`).gap(6).items_center().cursor_pointer()
-                .tooltip("Runs git fetch for the worktree's base before starting, then works the merge base out again. A failed fetch stops the review.")
-                .on_click((_e, cx) => { r.fetch = !r.fetch; cx.notify(); })
-                .child(this.check(r.fetch, t)).child(div().text_size(11).child("Fetch base first")))
-              .child(div().flex_1())
-              .child(div().id(`action-modes-${r.id}`).text_size(10).text_color(t.dim).child("Reproduces")
-                .tooltip("The comparison modes this command reproduces. It runs only in those. With none marked, it runs in any mode with a warning that its scope may differ."))
-              .children(MODES.map((m) => this.link(`action-mode-${m}-${r.id}`, MODE_LABELS[m], t, (cx) => { if (r.modes.has(m)) r.modes.delete(m); else r.modes.add(m); cx.notify(); }, r.modes.has(m)))))))
-          .when(!rows.length, (e) => e.child(div().px(6).py(4).text_size(11).text_color(t.dim).child("No review actions yet. Git diff is always available.")))
-          .child(h_flex().flex_none().child(this.link("action-add", "+ Add action", t, (cx) => { this.addAction(editor); cx.notify(); }))))
-        .child(Scrollbar.vertical("actions-list").absolute().inset_0()))
-      .when(Boolean(editor.error), (e) => e.child(div().flex_none().px(12).py(6).text_size(11).text_color(t.ansi1).child(editor.error)))
-      .child(h_flex().flex_none().p(8).gap(8).items_center().border_t(1).border_color(t.border)
-        .child(div().flex_1().min_w(0).text_size(10).text_color(t.dim).truncate().child(`Saved in ${tilde(actionsFile(), home())}`))
-        .child(this.button("actions-cancel", "Cancel", t, (cx) => { this.closeActions(); cx.notify(); }))
-        .child(this.button("actions-save", editor.saving ? "Saving…" : "Save", t, (cx) => this.saveActions(cx), true)));
   }
 
   // ---- View ----
@@ -782,7 +967,7 @@ export default class LinkedChanges extends View {
       .child(div().flex_1().min_w(0).text_size(11).text_color(t.blocked).truncate()
         .child(`New context: ${cwd ? tilde(cwd, home()) : "no folder"}${on ? ` on ${on}` : ""}`))
       .child(this.button("next-switch", "Switch", t, (cx) => {
-        this.closeEditor(); this.closeScope(); this.closeActions(); this.pending = null;
+        this.closeEditor(); this.closeScope(); this.closeTab(); this.pending = null;
         this.refresh(cx);
       }).tooltip("Close the open form without saving and follow the focused terminal"));
   }
@@ -792,7 +977,7 @@ export default class LinkedChanges extends View {
   diffRow({ kind, number, text }, t, size) {
     const height = rowHeight(size);
     if (kind === "@") return div().w_full().px(12).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);
-    if (kind === "") return div().w_full().px(12).h(height).flex_none().truncate().text_color(t.dim).child(text);
+    if (kind === "" || kind === "t") return div().w_full().px(12).h(height).flex_none().truncate().text_color(kind === "t" ? t.foreground : t.dim).child(text);
     return h_flex().w_full().h(height).flex_none().gap(10).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
       .child(div().w(this.gutter(size)).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
       .child(div().flex_1().min_w(0).truncate().child(text));
@@ -816,7 +1001,7 @@ export default class LinkedChanges extends View {
         .child(div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + this.gutter(size) + 20)).h_full().child(v_virtual_list("changes-diff", this.rows.length, rowHeight(size), (i) => String(i),
           (range) => this.rows.slice(range.start, range.end).map((row) => this.diffRow(row, t, size))).size_full())))
       .child(Scrollbar.vertical("changes-diff").viewport_from_layout().absolute().inset_0())
-      .when(!this.open && this.files.length > 0, (e) => e.child(div().absolute().top(6).px(12).text_size(11).text_color(t.dim).child("Select a file to view its changes")));
+      .when(this.view === "diff" && !this.open && this.files.length > 0, (e) => e.child(div().absolute().top(6).px(12).text_size(11).text_color(t.dim).child("Select a file to view its changes")));
   }
 
   // The second line of a group: what it is compared against, quiet unless something is off.
@@ -832,7 +1017,7 @@ export default class LinkedChanges extends View {
   }
 
   groupView(g, t) {
-    const open = !this.collapsed.has(g.root), multi = this.groups.length > 1, review = !this.ctx.on;
+    const open = !this.collapsed.has(g.root), multi = this.groups.length > 1;
     const color = (s) => s === "A" ? t.ansi2 : s === "D" || s === "U" ? t.ansi1 : t.blocked;
     return v_flex().flex_none()
       .when(multi, (e) => e.child(h_flex().id(`group-${g.root}`).flex_none().px(8).py(4).gap(8).items_start().rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
@@ -846,10 +1031,8 @@ export default class LinkedChanges extends View {
           .child(this.baseLine(g, t) ?? div()))
         .child(div().flex_none().text_size(10).text_color(t.dim).pt(2).child(g.error ? "" : plural(g.total, "file")))
         .when(g.add > 0, (e) => e.child(div().flex_none().pt(2).text_size(10).text_color(t.ansi2).child(`+${g.add}`)))
-        .when(g.del > 0, (e) => e.child(div().flex_none().pt(2).text_size(10).text_color(t.ansi1).child(`−${g.del}`)))
-        .when(review, (e) => e.child(this.reviewMenu(g, t)))))
-      .when(!multi, (e) => e.child(h_flex().px(8).pb(2).gap(6).items_start().child(div().flex_1().min_w(0).child(this.baseLine(g, t) ?? div()))
-        .when(review, (e) => e.child(this.reviewMenu(g, t)))))
+        .when(g.del > 0, (e) => e.child(div().flex_none().pt(2).text_size(10).text_color(t.ansi1).child(`−${g.del}`)))))
+      .when(!multi, (e) => e.child(h_flex().px(8).pb(2).gap(6).items_start().child(div().flex_1().min_w(0).child(this.baseLine(g, t) ?? div()))))
       .when(open, (e) => e
         .children(g.files.map((f) => {
           const id = fileKey(g.root, f.path), slash = f.path.lastIndexOf("/");
@@ -864,6 +1047,43 @@ export default class LinkedChanges extends View {
         .when(g.total > g.files.length, (e) => e.child(div().pl(multi ? 28 : 8).py(2).text_size(11).text_color(t.blocked).child(`${plural(g.total - g.files.length, "more file")} not listed`))));
   }
 
+  // A diff tab: its command's output for the shown worktree, what it was compared against, and
+  // for a review whether it is still current, above the output so it never scrolls away.
+  tabView(t, size) {
+    const out = this.output, tab = this.tabs.find((x) => x.name === this.tab), loading = this.ctx?.loading;
+    const policy = tab ? policyOf(tab) : "manual";
+    // The tab's own terminal command, run through the review path in the All mode.
+    const action = tab?.run ? { ...tab.run, modes: ["all"] } : null;
+    const line = (id, text, color) => div().id(id).px(12).py(2).text_size(11).text_color(color).child(text);
+    const status = out?.status, statusColor = status?.state === "current" ? t.ansi2 : status?.state === "stale" ? t.blocked : t.ansi3;
+    const what = tab?.reader ? "Saved review" : "Ran";
+    return v_flex().flex_1().min_h(0)
+      .child(h_flex().flex_none().px(8).py(4).gap(4).items_center().border_b(1).border_color(t.border)
+        .when(Boolean(action), (e) => e.child(this.button("tab-run", h_flex().min_w(0).gap(5).items_center().child(icon("terminal")).child(div().min_w(0).truncate().child(action.name)), t, (cx) => { const g = this.groups.find((x) => x.root === this.ctx?.self?.root); if (g) this.review(g, action, cx, "all"); })
+          .min_w(0).tooltip(`${action.name}: $ ${joinArgs([action.command, ...action.args])} · in a new terminal tab, after its confirmation. Never started by Refresh.`)))
+        .child(div().flex_1())
+        .when(Boolean(loading), (e) => e.child(icon("spinner")))
+        .when(Boolean(out?.text), (e) => e.child(this.link("tab-copy", withIcon("files"), t, (cx) => { cx.write_to_clipboard(out.text); this.note = "Copied the tab's output"; cx.notify(); }).flex_none().tooltip("Copy output")))
+        .when(Boolean(tab), (e) => e.child(this.link("tab-edit", withIcon("square-pen"), t, (cx) => this.editTab(this.tab, cx)).flex_none()
+          .tooltip(tab.reader ? "Edit this tab" : `Edit · $ ${joinArgs([tab.command, ...tab.args])}`)))
+        .child(this.link("tab-refresh", svg("mods/linked-changes/refresh.svg").size(12).flex_none(), t, (cx) => this.refresh(cx, "manual")).flex_none()
+          .tooltip(`Refresh: ${tab?.reader ? "read the saved review again" : "run the tab's command"}, not the terminal one. ${REFRESH_LABELS[policy]} refresh.`)))
+      .child(v_flex().flex_none().py(2).border_b(1).border_color(t.border)
+        .child(h_flex().px(12).py(2).gap(6).text_size(10).text_color(t.dim)
+          .child(div().flex_1().min_w(0).truncate().child(out?.scope ?? "All mode · shown worktree").when(Boolean(out?.scope), (e) => e.id("tab-scope").tooltip(out.scope)))
+          .child(div().flex_none().child(out?.at ? `${what} ${stamp(out.at)}` : REFRESH_LABELS[policy])))
+        .when(Boolean(status), (e) => e.child(line("tab-status", status.text, statusColor)))
+        .when(Boolean(out?.error), (e) => e.child(line("tab-error", out.error, t.ansi1)))
+        .children((out?.notes ?? []).map((n, i) => line(`tab-note-${i}`, n, t.dim)))
+        .when(!out && !loading, (e) => e.child(line("tab-idle", policy === "manual" ? "Not run yet: press Refresh to run the command." : "Not run yet.", t.dim)))
+        .when(Boolean(out) && !out.text && !out.error, (e) => e.child(line("tab-empty", "No output", t.dim))))
+      .when(out?.format === "markdown", (e) => e.child(div().flex_1().min_h(0).relative()
+        .child(v_flex().id("tab-markdown").absolute().inset_0().overflow_y_scroll().px(12).py(8)
+          .child(TextView.markdown("tab-md", out.text).selectable(true)))
+        .child(Scrollbar.vertical("tab-markdown").absolute().inset_0())))
+      .when(out?.format !== "markdown", (e) => e.child(this.diffArea(t, size)));
+  }
+
   listHeight() {
     const multi = this.groups.length > 1;
     return this.groups.reduce((h, g) => h + (multi ? 44 : 20) + (this.collapsed.has(g.root) ? 0 : Math.max(g.files.length, 1) * 26), 16);
@@ -874,43 +1094,53 @@ export default class LinkedChanges extends View {
     const t = theme(), size = settings().font_size, files = this.files;
     const add = this.groups.reduce((n, g) => n + g.add, 0), del = this.groups.reduce((n, g) => n + g.del, 0);
     const total = this.groups.reduce((n, g) => n + g.total, 0);
-    const actionsEditor = this.actionsEditor, scopeEditor = !actionsEditor && this.scopeEditor, linksEditor = !actionsEditor && !scopeEditor && this.editor;
-    const main = !actionsEditor && !scopeEditor && !linksEditor;
+    const tabEditor = this.tabEditor, scopeEditor = !tabEditor && this.scopeEditor;
+    const linksEditor = !tabEditor && !scopeEditor && this.editor;
+    const main = !tabEditor && !scopeEditor && !linksEditor;
     const loading = this.ctx?.loading, canEdit = Boolean(main && this.ctx?.self && !this.ctx.on);
     const failed = this.groups.filter((g) => g.error).length;
     const meta = (text, color = t.muted) => div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(color).child(text);
     return v_flex().id("changes").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
-        .child(div().font_semibold().child(actionsEditor ? "Review Actions" : scopeEditor ? "Repository Scope" : linksEditor ? "Edit Links" : "Linked Changes"))
-        .when(main, (e) => e
+        .child(div().min_w(0).truncate().font_semibold().child(tabEditor ? (tabEditor.index >= 0 ? "Edit Diff Tab" : "New Diff Tab") : scopeEditor ? "Repository Scope" : linksEditor ? "Edit Links" : "Linked Changes"))
+        .when(main && this.view === "tab", (e) => e.child(div().flex_1()))
+        .when(main && this.view === "diff", (e) => e
           .child(meta(plural(total, "file")))
           .when(this.groups.length > 1, (e) => e.child(meta(plural(this.groups.length, "worktree"))))
           .when(failed > 0, (e) => e.child(meta(`${failed} failed`, t.ansi1)))
           .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`)))
         .when(!main, (e) => e.child(div().flex_1()))
         .when(canEdit, (e) => e
-          .child(this.button("scope-edit", "Repositories", t, (cx) => this.editScope(cx)))
-          .child(this.button("links-edit", "Edit links", t, (cx) => this.editLinks(cx)))))
+          .child(this.button("scope-edit", icon("layers"), t, (cx) => this.editScope(cx)).flex_none().tooltip("Repositories: which repositories worktree discovery looks at"))
+          .child(this.button("links-edit", icon("git-branch"), t, (cx) => this.editLinks(cx)).flex_none().tooltip("Edit links: which worktrees this panel shows"))))
       .when(Boolean(this.next), (el) => el.child(this.nextView(t)))
-      .when(Boolean(actionsEditor), (el) => el.child(this.actionsView(t)))
+      .when(Boolean(tabEditor), (el) => el.child(this.tabEditorView(t)))
       .when(Boolean(scopeEditor), (el) => el.child(this.scopeView(t)))
       .when(Boolean(linksEditor), (el) => el.child(this.linksView(t)))
       .when(main, (el) => el
+        // Modes and tabs scroll sideways in a narrow panel; copy and Review stay in reach on the right.
         .child(h_flex().flex_none().px(8).py(5).gap(2).items_center().border_b(1).border_color(t.border)
-          .children(MODES.map((m) => this.link(`mode-${m}`, MODE_LABELS[m], t, (cx) => this.setMode(m, cx), this.mode === m)))
-          .child(div().flex_1())
-          .when(files.length > 0, (e) => e
-            .child(this.link("copy-files", "Copy paths", t, (cx) => this.copyFiles(cx)))
-            .child(this.link("copy-diff", "Copy diff", t, (cx) => this.copyDiff(cx)))))
+          .child(h_flex().id("tab-strip").flex_1().min_w(0).gap(2).items_center().overflow_x_scroll()
+            .children(MODES.map((m) => this.link(`mode-${m}`, MODE_LABELS[m], t, (cx) => this.setMode(m, cx), this.view === "diff" && this.mode === m).flex_none()))
+            .when(!this.ctx?.on, (e) => e
+              .children(this.tabs.map((x, i) => this.link(`tab-${i}`, div().max_w(140).truncate().child(x.name), t, (cx) => this.showTab(x.name, cx), this.view === "tab" && this.tab === x.name)
+                .flex_none().tooltip(x.name)))
+              .child(this.link("tab-new", icon("plus"), t, (cx) => this.editTab(null, cx)).flex_none().tooltip("Add a diff tab: a command whose output the panel shows"))))
+          .when(files.length > 0 && this.view === "diff", (e) => e
+            .child(this.link("copy-files", withIcon("files"), t, (cx) => this.copyFiles(cx)).flex_none().tooltip("Copy paths"))
+            .child(this.link("copy-diff", withIcon("git-compare"), t, (cx) => this.copyDiff(cx)).flex_none().tooltip("Copy diff")))
+          .when(!this.ctx?.on && this.groups.length > 0, (e) => e.child(this.reviewMenu(t))))
         .when(Boolean(this.pending), (e) => e.child(this.pendingView(t)))
-        .child(div().flex_1().min_h(44).max_h(this.listHeight()).relative().border_b(1).border_color(t.border)
+        .when(this.view === "tab", (e) => e.child(this.tabView(t, size)))
+        .when(this.view === "diff", (e) => e.child(div().flex_1().min_h(44).max_h(this.listHeight()).relative().border_b(1).border_color(t.border)
           .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(6).gap(2).children(this.groups.map((g) => this.groupView(g, t)))
             .when(!this.groups.length, (e) => e.child(div().p(8).text_color(this.error ? t.ansi1 : t.dim).child(this.error || (loading ? "Loading changes…" : "No folder")))))
           .child(Scrollbar.vertical("changes-list").absolute().inset_0()))
         .when(this.limited > 0, (el) => el.child(div().px(12).py(4).text_size(11).text_color(t.blocked).child(`Showing the first ${MAX_FILES.toLocaleString("en-US")} files; ${plural(this.limited, "file")} not listed`)))
-        .child(this.diffArea(t, size)))
+        .child(this.diffArea(t, size))))
       .when(Boolean(this.reviewError), (e) => e.child(div().id("review-error").px(10).py(6).text_size(11).text_color(t.ansi1).cursor_pointer().tooltip("Click to dismiss")
         .on_click((_e, cx) => { this.reviewError = null; cx.notify(); }).child(this.reviewError)))
+      .when(Boolean(this.tabsError) && main, (e) => e.child(div().px(10).py(6).text_size(11).text_color(t.ansi1).child(this.tabsError)))
       .when(Boolean(this.scopeError), (e) => e.child(div().px(10).py(6).text_size(11).text_color(t.ansi1).child(this.scopeError)))
       .when(Boolean(this.note), (e) => e.child(div().px(10).py(6).text_size(11).text_color(t.dim).child(this.note)));
   }

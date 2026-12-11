@@ -5,6 +5,9 @@ export const h_flex = () => element();
 export const Scrollbar = { new: () => element(), vertical: () => element(), horizontal: () => element() };
 export const v_virtual_list = () => element();
 export const Popup = { new: () => element() };
+// Records each Markdown text by id, so tests can read what a TextView shows.
+export const markdowns = new Map();
+export const TextView = { markdown: (id, text) => { markdowns.set(id, text); return element(); } };
 
 // A text input state: tests set its text with `set_value()` and fire events with `emit()`.
 export const inputs = [];
