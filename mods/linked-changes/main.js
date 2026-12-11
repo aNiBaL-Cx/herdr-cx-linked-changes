@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popup, TextView } from "gpui-base";
-import { checking, spaces, panes, focused, exec, run, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
+import { checking, spaces, panes, focused, exec, run, nextCommand, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome } from "herdr";
 import { locate } from "./context.js";
 import { readCritique, stamp } from "./critique.js";
 import { info, collect, scan, fileDiff, readConfig, gitDirOf, save, resolve, tilde, basename, dirname, repositories, readScopes, scopeOf, saveScope, MODES, READ, CONFIG_FILE, readTabs, saveTabs, checkTab, readActions, policyOf, FORMATS, REFRESH, PLACEHOLDERS, splitArgs, joinArgs, expand, reviewContext, scopeLine, diffCommand, hasCommand } from "./git.js";
@@ -136,6 +136,25 @@ export default class LinkedChanges extends View {
     if (checking()) return;
     this.refresh(cx);
     cx.timer.every(500, cx => this.tick(cx));
+    // `herdr-app do linked-changes.next-tab`, the palette or a key bound in keys.json.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const name = await nextCommand();
+        try { this.command(name, cx); } catch (e) { this.note = `${name}: ${e?.message ?? e}`; }
+        cx.notify();
+      }
+    });
+  }
+
+  // "next-tab" / "previous-tab": the mode or diff tab beside the shown one, wrapping around.
+  // Ignored while a form is open or a review waits to run.
+  command(name, cx) {
+    const step = { "next-tab": 1, "previous-tab": -1 }[name];
+    if (!step || this.busy()) return;
+    const items = [...MODES.map((m) => ["diff", m]), ...(this.ctx?.on ? [] : this.tabs.map((x) => ["tab", x.name]))];
+    const at = items.findIndex(([view, key]) => view === this.view && key === (view === "tab" ? this.tab : this.mode));
+    const [view, key] = items[(at + step + items.length) % items.length];
+    if (view === "tab") this.showTab(key, cx); else this.setMode(key, cx);
   }
 
   // Cheap reads only, so render can call it to keep `last` current.
@@ -299,6 +318,23 @@ export default class LinkedChanges extends View {
     this.gutterChars = Math.max(4, String(Math.max(0, ...this.rows.map(row => row.number ?? 0))).length);
   }
 
+  // Each review hunk's diff rows, from its first @@ (the Index/---/+++ header gives way to a path
+  // row), `hunkRows[finding][hunk]`. Past MAX_LINES rows in all, a hunk keeps only `raw` and shows
+  // as a plain Markdown fence: the rows are not virtualised.
+  setHunks(findings) {
+    let left = MAX_LINES;
+    this.hunkRows = findings.map((f) => f.hunks.map((h) => {
+      const raw = String(h.rawDiff ?? ""), lines = raw.replace(/\n$/, "").split("\n"), first = lines.findIndex((l) => l.startsWith("@@"));
+      const code = first < 0 ? lines : lines.slice(first);
+      if (code.length > left) { left = 0; return { path: h.filename, raw, rows: null }; }
+      left -= code.length;
+      const rows = diffRows(capLines(code));
+      return { path: h.filename, raw, rows, longest: Math.max(0, ...rows.map((r) => displayColumns(r.text))) };
+    }));
+    const numbers = this.hunkRows.flat().flatMap((h) => h.rows ?? []).map((r) => r.number ?? 0);
+    this.gutterChars = Math.max(4, String(Math.max(0, ...numbers)).length);
+  }
+
   pick(id, cx) {
     this.open = this.open === id ? null : id; this.setLines([]); this.note = null;
     this.closed = !this.open;
@@ -350,7 +386,7 @@ export default class LinkedChanges extends View {
 
   showOutput(output) {
     this.output = output;
-    if (output.format === "markdown") return this.setLines([]);
+    if (output.format === "markdown") { this.setLines([]); this.hunkRows = null; if (output.findings) this.setHunks(output.findings); return; }
     const lines = output.text ? output.text.replace(/\n$/, "").split("\n") : [];
     this.setLines(capLines(lines), output.format === "text");
   }
@@ -983,6 +1019,24 @@ export default class LinkedChanges extends View {
       .child(div().flex_1().min_w(0).truncate().child(text));
   }
 
+  // A review finding: its Markdown, then each hunk it is about as a coloured diff.
+  findingView(f, i, t, size) {
+    return v_flex().gap(8)
+      .when(Boolean(f.markdown.trim()), (e) => e.child(TextView.markdown(`tab-f${i}`, f.markdown).selectable(true)))
+      .children((this.hunkRows?.[i] ?? []).map((h, j) => this.hunkView(h, `tab-f${i}-h${j}`, t, size)));
+  }
+
+  // One hunk: a path row, then its rows in the terminal font, scrolling sideways on its own.
+  hunkView(h, id, t, size) {
+    if (!h.rows) return TextView.markdown(id, "```diff\n" + h.raw + "\n```").selectable(true);
+    return v_flex().id(id).flex_none().rounded(6).border_1().border_color(t.border).overflow_hidden()
+      .font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
+      .when(Boolean(h.path), (e) => e.child(div().id(`${id}-path`).px(12).h(rowHeight(size)).flex_none().flex().items_center().border_b(1).border_color(t.border)
+        .text_color(t.dim).tooltip(h.path).child(div().min_w(0).truncate().child(h.path))))
+      .child(div().id(`${id}-x`).w_full().overflow_x_scroll()
+        .child(v_flex().w_full().min_w(h.longest * charWidth(size) + this.gutter(size) + 20).children(h.rows.map((row) => this.diffRow(row, t, size)))));
+  }
+
   button(id, label, t, onClick, primary = false) {
     return div().id(id).h(26).px(10).flex().items_center().rounded(6).cursor_pointer().text_size(11)
       .bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground).hover((s) => s.bg(primary ? t.solid : t.hover))
@@ -1078,8 +1132,10 @@ export default class LinkedChanges extends View {
         .when(!out && !loading, (e) => e.child(line("tab-idle", policy === "manual" ? "Not run yet: press Refresh to run the command." : "Not run yet.", t.dim)))
         .when(Boolean(out) && !out.text && !out.error, (e) => e.child(line("tab-empty", "No output", t.dim))))
       .when(out?.format === "markdown", (e) => e.child(div().flex_1().min_h(0).relative()
-        .child(v_flex().id("tab-markdown").absolute().inset_0().overflow_y_scroll().px(12).py(8)
-          .child(TextView.markdown("tab-md", out.text).selectable(true)))
+        .child(v_flex().id("tab-markdown").absolute().inset_0().overflow_y_scroll().px(12).py(8).gap(12)
+          .when(!out.findings, (e) => e.child(TextView.markdown("tab-md", out.text).selectable(true)))
+          .when(Boolean(out.findings), (e) => e.child(TextView.markdown("tab-md", `# ${out.title}`).selectable(true))
+            .children(out.findings.map((f, i) => this.findingView(f, i, t, size)))))
         .child(Scrollbar.vertical("tab-markdown").absolute().inset_0())))
       .when(out?.format !== "markdown", (e) => e.child(this.diffArea(t, size)));
   }

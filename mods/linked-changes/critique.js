@@ -101,13 +101,22 @@ export function closeFences(text) {
   return out.join("\n");
 }
 
-// The review as Markdown: each finding, then the hunks it is about.
-export function reviewMarkdown(review) {
+// The review's findings, in order: each one's Markdown (fences closed), the hunks it is about and
+// its `lineRange` (Critique's 1-based [from, to] into the hunk's lines, or null). Unknown hunk ids
+// are skipped.
+export function findings(review) {
   const byId = new Map(review.hunks.map((h) => [String(h.id), h]));
+  return review.reviewYaml.hunks.map((x, index) => ({ index, markdown: closeFences(x.markdownDescription ?? ""), lineRange: x.lineRange ?? null,
+    hunks: (x.hunkIds ?? [x.hunkId]).filter((id) => id != null).map((id) => byId.get(String(id))).filter(Boolean) }));
+}
+
+const reviewTitle = (review) => review.title || "Critique review";
+
+// The review as Markdown, for Copy output: the title, then each finding and its hunks.
+export function reviewMarkdown(review) {
   const fence = "```";
-  return `# ${review.title || "Critique review"}\n\n` + review.reviewYaml.hunks.map((x) =>
-    [closeFences(x.markdownDescription ?? ""), ...(x.hunkIds ?? [x.hunkId]).filter((id) => id != null).map((id) => byId.get(String(id)))
-      .filter(Boolean).map((h) => `${fence}diff\n${h.rawDiff}\n${fence}`)].join("\n\n")).join("\n\n") + "\n";
+  return `# ${reviewTitle(review)}\n\n` + findings(review).map((f) =>
+    [f.markdown, ...f.hunks.map((h) => `${fence}diff\n${h.rawDiff}\n${fence}`)].join("\n\n")).join("\n\n") + "\n";
 }
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -152,7 +161,7 @@ export async function readCritique(io, c) {
     out.status = { state: "unknown", text: "Review freshness unknown: the review file is not in the expected format." };
     return out;
   }
-  out.text = reviewMarkdown(review);
+  out.text = reviewMarkdown(review); out.title = reviewTitle(review); out.findings = findings(review);
   const diff = await io.exec("git", [...READ, "diff", "--no-color", "--no-ext-diff", "--no-prefix", "-M", c.merge_base], c.worktree);
   try {
     if (diff.code !== 0) throw new Error(`git diff failed: ${diff.stderr.trim()}`);
