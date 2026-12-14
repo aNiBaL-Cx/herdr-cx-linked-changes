@@ -329,7 +329,7 @@ export default class LinkedChanges extends View {
       if (code.length > left) { left = 0; return { path: h.filename, raw, rows: null }; }
       left -= code.length;
       const rows = diffRows(capLines(code));
-      return { path: h.filename, raw, rows, longest: Math.max(0, ...rows.map((r) => displayColumns(r.text))) };
+      return { path: h.filename, raw, rows };
     }));
     const numbers = this.hunkRows.flat().flatMap((h) => h.rows ?? []).map((r) => r.number ?? 0);
     this.gutterChars = Math.max(4, String(Math.max(0, ...numbers)).length);
@@ -1010,13 +1010,16 @@ export default class LinkedChanges extends View {
 
   gutter(size) { return Math.ceil(this.gutterChars * charWidth(size)) + 2; }
 
-  diffRow({ kind, number, text }, t, size) {
+  // wrap: long lines wrap below their gutter instead of being cut (the Critique hunks, which never scroll sideways).
+  // Each wrapped line is one row high (line_height), so a one-line row matches the fixed-height one.
+  diffRow({ kind, number, text }, t, size, wrap = false) {
     const height = rowHeight(size);
-    if (kind === "@") return div().w_full().px(12).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);
-    if (kind === "" || kind === "t") return div().w_full().px(12).h(height).flex_none().truncate().text_color(kind === "t" ? t.foreground : t.dim).child(text);
-    return h_flex().w_full().h(height).flex_none().gap(10).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
+    const fit = (e) => wrap ? e.min_h(height).line_height(height) : e.h(height).truncate();
+    if (kind === "@") return fit(div().w_full().px(12).flex_none().bg(t.raised).text_color(t.dim)).child(text);
+    if (kind === "" || kind === "t") return fit(div().w_full().px(12).flex_none().text_color(kind === "t" ? t.foreground : t.dim)).child(text);
+    return h_flex().w_full().when(wrap, (e) => e.min_h(height).line_height(height).items_start()).when(!wrap, (e) => e.h(height)).flex_none().gap(10).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
       .child(div().w(this.gutter(size)).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
-      .child(div().flex_1().min_w(0).truncate().child(text));
+      .child(fit(div().flex_1().min_w(0)).child(text));
   }
 
   // A review finding: its Markdown, then each hunk it is about as a coloured diff.
@@ -1026,15 +1029,14 @@ export default class LinkedChanges extends View {
       .children((this.hunkRows?.[i] ?? []).map((h, j) => this.hunkView(h, `tab-f${i}-h${j}`, t, size)));
   }
 
-  // One hunk: a path row, then its rows in the terminal font, scrolling sideways on its own.
+  // One hunk: a path row, then its rows in the terminal font. Long lines wrap: a sideways scroll per hunk caught the wheel meant for the review.
   hunkView(h, id, t, size) {
     if (!h.rows) return TextView.markdown(id, "```diff\n" + h.raw + "\n```").selectable(true);
     return v_flex().id(id).flex_none().rounded(6).border_1().border_color(t.border).overflow_hidden()
       .font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
       .when(Boolean(h.path), (e) => e.child(div().id(`${id}-path`).px(12).h(rowHeight(size)).flex_none().flex().items_center().border_b(1).border_color(t.border)
         .text_color(t.dim).tooltip(h.path).child(div().min_w(0).truncate().child(h.path))))
-      .child(div().id(`${id}-x`).w_full().overflow_x_scroll()
-        .child(v_flex().w_full().min_w(h.longest * charWidth(size) + this.gutter(size) + 20).children(h.rows.map((row) => this.diffRow(row, t, size)))));
+      .children(h.rows.map((row) => this.diffRow(row, t, size, true)));
   }
 
   button(id, label, t, onClick, primary = false) {
