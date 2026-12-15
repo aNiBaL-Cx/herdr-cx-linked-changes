@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { H } from "herdr";
+import { H, theme } from "herdr";
 import { UI } from "gpui-kit";
 import { inputs, markdowns } from "gpui-base";
 import LinkedChanges from "../mods/linked-changes/main.js";
@@ -831,7 +831,15 @@ test("a Critique review shows each finding as Markdown and its hunks as coloured
   assert.equal(first.path, "a.txt");
   assert.deepEqual(first.rows.map((r) => [r.kind, r.number, r.text]), [["@", undefined, "@@ -99999,1 +99999,2 @@"], [" ", 99999, "one"], ["+", 100000, "two"]],
     "the Index/===/---/+++ header gives way to the path row");
-  assert.equal(first.longest, "@@ -99999,1 +99999,2 @@".length, "width from the code rows, not the === line");
+  const names = (e) => e.__calls.map(([n]) => n);
+  const hunk = view.hunkView(first, "h", theme(), 13);
+  assert.ok(!names(hunk).some((n) => n.startsWith("overflow_x")), "no sideways scroll per hunk to catch the wheel");
+  const row = view.diffRow({ kind: "+", number: 1, text: "x".repeat(400) }, theme(), 13, true);
+  const text = row.__calls.filter(([n]) => n === "child").at(-1)[1];
+  assert.ok(names(row).includes("min_h") && !names(row).includes("h"), "a wrapped row grows to fit");
+  assert.ok(names(row).includes("line_height") && names(text).includes("line_height"), "one row height per wrapped line");
+  assert.ok(!names(text).includes("truncate"), "its text wraps instead of being cut");
+  assert.ok(names(view.diffRow({ kind: "+", number: 1, text: "x" }, theme(), 13)).includes("h"), "the file diff keeps fixed-height rows");
   assert.equal(view.gutterChars, 6, "the gutter fits the largest line number over all hunks");
   assert.ok(view.hunkRows[1][0].rows, "the same hunk again under another finding");
   assert.equal(view.hunkRows[1][1].rows, null, "past 1,500 rows a hunk is not turned into rows");
