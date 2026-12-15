@@ -1,1 +1,7 @@
-{ "place": "none" }
+{
+  "place": "none",
+  "palette": [
+    { "title": "Linked Changes: next tab", "command": "linked-changes.next-tab", "words": "diff mode critique" },
+    { "title": "Linked Changes: previous tab", "command": "linked-changes.previous-tab", "words": "diff mode critique" }
+  ]
+}

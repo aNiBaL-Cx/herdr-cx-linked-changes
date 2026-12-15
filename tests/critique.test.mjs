@@ -1,7 +1,7 @@
 // Unit tests for the Critique review reader's freshness check. Run: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { changedLines, compare, freshness, skipped, closeFences } from "../mods/linked-changes/critique.js";
+import { changedLines, compare, freshness, skipped, closeFences, findings, reviewMarkdown } from "../mods/linked-changes/critique.js";
 
 const diff = (...files) => files.map(([path, body]) => `diff --git ${path} ${path}\nindex 1..2 100644\n--- ${path}\n+++ ${path}\n${body}`).join("\n");
 const hunk = (filename, lines, hunkIndex = 0) => ({ filename, hunkIndex, lines });
@@ -55,4 +55,13 @@ test("a diagram fence Critique leaves open is closed at the next blank line; clo
   assert.equal(closeFences("```js\nconst a = 1;\n\nconst b = 2;\n```\nAfter"), "```js\nconst a = 1;\n\nconst b = 2;\n```\nAfter");
   assert.equal(closeFences("```diagram\nbox"), "```diagram\nbox\n```");
   assert.equal(closeFences("No fences"), "No fences");
+});
+
+test("findings: each finding's Markdown, hunks and line range; the Markdown output is built from them", () => {
+  const review = { title: "T", hunks: [{ id: 1, filename: "a.js", rawDiff: "@@ -1 +1 @@\n-a\n+b" }, { id: "2", filename: "b.js", rawDiff: "@@ -0,0 +1 @@\n+c" }],
+    reviewYaml: { hunks: [{ hunkId: 1, markdownDescription: "## One", lineRange: [1, 2] }, { hunkIds: [2, null, 9, 1] }, { hunkId: null, markdownDescription: "```diagram\nbox" }] } };
+  const f = findings(review);
+  assert.deepEqual(f.map((x) => [x.index, x.markdown, x.lineRange, x.hunks.map((h) => h.filename)]),
+    [[0, "## One", [1, 2], ["a.js"]], [1, "", null, ["b.js", "a.js"]], [2, "```diagram\nbox\n```", null, []]]);
+  assert.equal(reviewMarkdown(review), "# T\n\n## One\n\n```diff\n@@ -1 +1 @@\n-a\n+b\n```\n\n\n\n```diff\n@@ -0,0 +1 @@\n+c\n```\n\n```diff\n@@ -1 +1 @@\n-a\n+b\n```\n\n```diagram\nbox\n```\n");
 });

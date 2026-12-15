@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { H } from "herdr";
+import { H, theme } from "herdr";
 import { UI } from "gpui-kit";
 import { inputs, markdowns } from "gpui-base";
 import LinkedChanges from "../mods/linked-changes/main.js";
@@ -789,4 +789,64 @@ test("an invalid diff-tabs.json is reported and adds no tabs", async () => {
   const view = await mountIn(app, app);
   assert.equal(view.tabs.length, 0);
   assert.match(view.tabsError, /"format" must be one of diff, text, markdown/);
+});
+
+test("next-tab and previous-tab cycle the modes and diff tabs, wrap around, and wait for an open form", async () => {
+  const { app } = workspace();
+  const view = await mountIn(app, app);
+  await newTab(view, (e) => setTab(e, "One", "/bin/echo", "1", "text"));
+  await click(view, "mode-all");
+  const shown = () => view.view === "tab" ? view.tab : view.mode;
+  const send = async (name) => { H.command(name); await tick(); };
+  await send("next-tab"); assert.equal(shown(), "committed");
+  await send("next-tab"); await send("next-tab"); assert.equal(shown(), "One");
+  await send("next-tab"); assert.equal(shown(), "all", "wraps to All");
+  await send("previous-tab"); assert.equal(shown(), "One", "wraps back to the last tab");
+  await send("unknown"); assert.equal(shown(), "One");
+  await click(view, "tab-new");
+  await until(() => view.tabEditor, "tab editor");
+  await send("previous-tab"); assert.equal(shown(), "One", "ignored while a form is open");
+  pressEscape(view);
+  await until(() => !view.ctx.loading, "settled");
+});
+
+test("a Critique review shows each finding as Markdown and its hunks as coloured diff rows; Copy output stays Markdown", async () => {
+  const { app } = workspace();
+  const view = await mountIn(app, app);
+  await newTab(view, async () => { await click(view, `tab-template-4-${view.tabEditor.id}`); });
+  const dir = join(H.home, ".critique", "reviews");
+  mkdirSync(dir, { recursive: true });
+  const header = "Index: a.txt\n===================================================================\n--- a.txt\t\n+++ a.txt\t\n";
+  const big = Array.from({ length: 1600 }, (_, i) => `+line ${i}`).join("\n");
+  writeFileSync(join(dir, "r1.json"), JSON.stringify({ status: "completed", cwd: app, title: "Add two",
+    hunks: [{ id: 1, filename: "a.txt", hunkIndex: 0, lines: [" one", "+two"], rawDiff: `${header}@@ -99999,1 +99999,2 @@\n one\n+two\n` },
+      { id: 2, filename: "big.txt", hunkIndex: 0, lines: [], rawDiff: `@@ -0,0 +1,1600 @@\n${big}` }],
+    reviewYaml: { hunks: [{ hunkId: 1, markdownDescription: "## Adds a line" }, { hunkIds: [1, 2], markdownDescription: "## Big" }] } }));
+  await click(view, "tab-refresh"); await until(() => !view.ctx.loading && !view.ctx.execing && view.output?.findings, "read");
+  render(view);
+  assert.equal(markdowns.get("tab-md"), "# Add two");
+  assert.equal(markdowns.get("tab-f0"), "## Adds a line");
+  assert.equal(markdowns.get("tab-f1"), "## Big");
+  const [first] = view.hunkRows[0];
+  assert.equal(first.path, "a.txt");
+  assert.deepEqual(first.rows.map((r) => [r.kind, r.number, r.text]), [["@", undefined, "@@ -99999,1 +99999,2 @@"], [" ", 99999, "one"], ["+", 100000, "two"]],
+    "the Index/===/---/+++ header gives way to the path row");
+  const names = (e) => e.__calls.map(([n]) => n);
+  const hunk = view.hunkView(first, "h", theme(), 13);
+  assert.ok(!names(hunk).some((n) => n.startsWith("overflow_x")), "no sideways scroll per hunk to catch the wheel");
+  const row = view.diffRow({ kind: "+", number: 1, text: "x".repeat(400) }, theme(), 13, true);
+  const text = row.__calls.filter(([n]) => n === "child").at(-1)[1];
+  assert.ok(names(row).includes("min_h") && !names(row).includes("h"), "a wrapped row grows to fit");
+  assert.ok(names(row).includes("line_height") && names(text).includes("line_height"), "one row height per wrapped line");
+  assert.ok(!names(text).includes("truncate"), "its text wraps instead of being cut");
+  assert.ok(names(view.diffRow({ kind: "+", number: 1, text: "x" }, theme(), 13)).includes("h"), "the file diff keeps fixed-height rows");
+  assert.equal(view.gutterChars, 6, "the gutter fits the largest line number over all hunks");
+  assert.ok(view.hunkRows[1][0].rows, "the same hunk again under another finding");
+  assert.equal(view.hunkRows[1][1].rows, null, "past 1,500 rows a hunk is not turned into rows");
+  assert.match(markdowns.get("tab-f1-h1"), /^```diff\n@@ -0,0 \+1,1600 @@\n\+line 0\n/, "it shows as a plain fence instead");
+  let copied = null;
+  cx.write_to_clipboard = (t) => { copied = t; };
+  await click(view, "tab-copy");
+  delete cx.write_to_clipboard;
+  assert.match(copied, /^# Add two\n\n## Adds a line\n\n```diff\nIndex: a\.txt\n/, "Copy output copies the Markdown, headers included");
 });
