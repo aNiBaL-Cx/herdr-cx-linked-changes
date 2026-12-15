@@ -1014,10 +1014,10 @@ export default class LinkedChanges extends View {
   // Each wrapped line is one row high (line_height), so a one-line row matches the fixed-height one.
   diffRow({ kind, number, text }, t, size, wrap = false) {
     const height = rowHeight(size);
-    const fit = (e) => wrap ? e.min_h(height).line_height(height) : e.h(height).truncate();
+    const fit = (e) => wrap ? e.min_h(height).line_height(`${height}px`) : e.h(height).truncate();
     if (kind === "@") return fit(div().w_full().px(12).flex_none().bg(t.raised).text_color(t.dim)).child(text);
     if (kind === "" || kind === "t") return fit(div().w_full().px(12).flex_none().text_color(kind === "t" ? t.foreground : t.dim)).child(text);
-    return h_flex().w_full().when(wrap, (e) => e.min_h(height).line_height(height).items_start()).when(!wrap, (e) => e.h(height)).flex_none().gap(10).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
+    return h_flex().w_full().when(wrap, (e) => e.min_h(height).line_height(`${height}px`).items_start()).when(!wrap, (e) => e.h(height)).flex_none().gap(10).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
       .child(div().w(this.gutter(size)).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
       .child(fit(div().flex_1().min_w(0)).child(text));
   }
