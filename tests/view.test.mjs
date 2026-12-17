@@ -837,7 +837,9 @@ test("a Critique review shows each finding as Markdown and its hunks as coloured
   const row = view.diffRow({ kind: "+", number: 1, text: "x".repeat(400) }, theme(), 13, true);
   const text = row.__calls.filter(([n]) => n === "child").at(-1)[1];
   assert.ok(names(row).includes("min_h") && !names(row).includes("h"), "a wrapped row grows to fit");
-  assert.ok(names(row).includes("line_height") && names(text).includes("line_height"), "one row height per wrapped line");
+  // A bare number is a multiple of the font size in gpui; the row height must go in as pixels.
+  const lineHeights = [row, text].map((e) => e.__calls.find(([n]) => n === "line_height")?.[1]);
+  assert.deepEqual(lineHeights, [`${Math.ceil(13 * 1.8)}px`, `${Math.ceil(13 * 1.8)}px`], "one row height, in pixels, per wrapped line");
   assert.ok(!names(text).includes("truncate"), "its text wraps instead of being cut");
   assert.ok(names(view.diffRow({ kind: "+", number: 1, text: "x" }, theme(), 13)).includes("h"), "the file diff keeps fixed-height rows");
   assert.equal(view.gutterChars, 6, "the gutter fits the largest line number over all hunks");
