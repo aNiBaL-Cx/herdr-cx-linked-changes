@@ -31,3 +31,6 @@ export const InputState = {
   },
 };
 export const Input = { new: () => element() };
+// A multi-line text state: same test surface as InputState, recorded in `inputs` too.
+export const TextareaState = { new: (opts) => Object.assign(InputState.new(opts), { set_auto_grow() {}, set_rows() {} }) };
+export const Textarea = { new: () => element() };

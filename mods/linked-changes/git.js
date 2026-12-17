@@ -2,6 +2,7 @@
 //
 // `io` is { exec(cmd, args, cwd) -> {code, stdout, stderr}, read(path) -> text (rejects when
 // missing), home }. main.js builds it from Herdr's exec and readTextFile.
+import { checkNotesPattern } from "./notes.js";
 
 export const CONFIG_FILE = "linked-changes.json";
 export const MODES = ["all", "committed", "uncommitted"];
@@ -385,7 +386,12 @@ export function checkTab(t) {
     if (typeof t.name !== "string" || !t.name.trim()) throw new Error("a tab has no name");
     if (!READERS.includes(t.reader)) throw new Error(`"${t.name}": "reader" must be one of ${READERS.join(", ")}`);
     if (t.command !== undefined || t.args !== undefined) throw new Error(`"${t.name}": a reader tab has no command`);
-  } else checkAction(t);
+    if (t.notes !== undefined) {
+      if (typeof t.notes !== "string") throw new Error(`"${t.name}": "notes" must be a file path or pattern`);
+      try { checkNotesPattern(t.notes); } catch (e) { throw new Error(`"${t.name}": ${e.message}`); }
+    }
+  } else if (t?.notes !== undefined) throw new Error(`"${t.name}": only a reader tab has a notes file`);
+  else checkAction(t);
   if (t.refresh !== undefined && !REFRESH.includes(t.refresh)) throw new Error(`"${t.name}": "refresh" must be one of ${REFRESH.join(", ")}`);
   if (!FORMATS.includes(t.format)) throw new Error(`"${t.name}": "format" must be one of ${FORMATS.join(", ")}`);
   if (t.run !== undefined) {
